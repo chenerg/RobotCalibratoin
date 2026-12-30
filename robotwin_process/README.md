@@ -22,13 +22,22 @@ python robotwin55.py "$ROOT"
 # 单任务试跑
 python -u robotwin55.py "$ROOT/adjust_bottle_depth_flow_v3" --out "${OUT}_trial"
 
-# 批量转换所有 *_depth_flow_v3 任务
-python -u robotwin55.py "$ROOT" --out "$OUT" --pose none
+# 批量转换所有 *_depth_flow_v3 任务，最多同时处理 4 个任务
+python -u robotwin55.py "$ROOT" --out "$OUT" --pose none --workers 4
 ```
 
 完整导出只支持默认的 `--pose none`。如仅需原时间轴的独立数值 Parquet，可使用 `--sidecar --out 新目录`，该模式不处理视频。
 
-**升级到校色版请改用新的 `--out`。** 输入仍指向 50 FPS 源目录。旧版转换结果不会被改写或作为校色结果续跑。新版本重复执行相同命令可以按任务续跑，会检查已完成任务的路径、文件大小和修改时间。不要并行写入同一输出根目录。
+## 按任务并行与断点续跑
+
+`--workers N` 控制同时处理的任务数，适用于完整转换、数值审计和 `--sidecar`。默认值为 1，沿用串行执行。参数必须为正整数，实际进程数最多为任务数。单个任务的三路视频及分片仍依次处理。
+
+- 50 个任务建议先用 `--workers 4`。如果 CPU、内存和存储带宽仍有余量，可试 `--workers 8`。每个进程独立读取一个任务的数据和视频，进程越多，内存占用和并发读写量越大。多进程模式会限制各进程的编解码线程数。
+- 只启动一条转换命令。子进程各自写入任务目录，主进程按完成顺序打印进度，最后按名称排序写入 `summary.json` 和 `train.json`。请勿另开命令同时写入相同的 `--out`。
+- 若已用校色版串行转换，先停止原命令，再用相同的输入和输出路径加上 `--workers 4` 重跑。脚本核对文件路径、大小和修改时间，跳过已完成且未变更的任务。未完成的任务从头处理。仅调整进程数无需更换输出目录。
+- 单个任务转换报错时，其余任务继续。失败任务会列入 `summary.json` 的 `failures`，不会写入训练清单。修复后可用原命令续跑。
+
+**从未校色版本升级时请改用新的 `--out`。** 输入仍指向 50 FPS 源目录，旧版未校色结果不会被覆盖或复用。
 
 ## 视频校色与校验
 
@@ -61,7 +70,7 @@ robotwin_rgb_corrected_30fps_55d/
 - 每个任务通过校验后才写入最终目录。检查 `summary.json` 的 `tasks` 和 `failures`。任一任务失败时，进程以非零状态退出。
 - `train.json` 使用绝对路径。每个任务只纳入原 `train` 划分中至少有 33 帧的 episode，以容纳 32 个动作和后续状态。短片段仍保留在数据集中。移动输出后需更新清单路径。
 - 转换器按整段划分 Parquet 分片。episode 索引同时记录全局行范围和文件内偏移，均为左闭右开。整段任务指令兼作 subtask。输入未标明 clean 或 randomized 时，`source_variant_index` 用 -1 表示未知。
-- `stats.json` 包含重算的数值统计和源文件中已有的三路 RGB 统计。`causal_action_stats.json` 统计训练集内所有合法的 32 步窗口，关节目标减去窗口起始关节角，夹爪保留绝对开度。归一化上下界取每维 1% 和 99% 分位数。没有完整训练窗口的任务不生成训练统计，也不进入训练清单。
+- `stats.json` 包含重算的数值统计和校色后三路 RGB 的像素统计。`causal_action_stats.json` 统计训练集内所有合法的 32 步窗口，关节目标减去窗口起始关节角，夹爪保留绝对开度。归一化上下界取每维 1% 和 99% 分位数。没有完整训练窗口的任务不生成训练统计，也不进入训练清单。
 
 ## 时间轴与字段
 
@@ -82,4 +91,4 @@ robotwin_rgb_corrected_30fps_55d/
 
 ## 离线测试
 
-在本目录运行 `python -B -m unittest -v test_robotwin55`。测试使用带 `libsvtav1` 编码器的 FFmpeg 生成视频，覆盖 三路 RGB 红蓝互换、逐通道颜色统计、跨分片索引、掩码、训练统计、断点续跑和异常时间偏移。正式转换只需安装 [requirements.txt](requirements.txt) 中的 Python 依赖。
+在本目录运行 `python -B -m unittest -v test_robotwin55`。测试使用带 `libsvtav1` 编码器的 FFmpeg 生成视频，覆盖三路 RGB 红蓝互换、逐通道颜色统计、跨分片索引、掩码、训练统计、多进程转换、失败隔离、切换进程数续跑和异常时间偏移。正式转换只需安装 [requirements.txt](requirements.txt) 中的 Python 依赖。

@@ -170,6 +170,46 @@ class Export30(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         self.assertEqual(json.loads((self.output/'train.json').read_text()), [])
 
+    def test_parallel_export_failure_and_resume(self):
+        second = self.src.parent/'other_depth_flow_v3'
+        shutil.copytree(self.src, second)
+        bad = self.src.parent/'bad_depth_flow_v3'
+        bad.mkdir()
+        self.assertEqual(self.run_cli('--workers', '2'), 1)
+        summary = json.loads((self.output/'summary.json').read_text())
+        self.assertEqual([r['dataset'] for r in summary['failures']], [bad.name])
+        self.assertEqual([r['dataset'] for r in summary['tasks']], [self.src.name, second.name])
+        manifest = json.loads((self.output/'train.json').read_text())
+        self.assertEqual([Path(r['lerobot_path']).name for r in manifest],
+                         ['RoboTwin__demo', 'RoboTwin__other'])
+        for item in manifest:
+            self.assertEqual(item['episodes'], [0, 1])
+            root = Path(item['lerobot_path'])
+            self.assertEqual(rt.read(root, 'data', None).num_rows, 80)
+            self.assertEqual(len(list((root/'videos').glob('*/*/*.mp4'))), 4)
+        self.assertFalse((self.output/'RoboTwin__bad').exists())
+
+        # Fix just the failed task. Changing concurrency must preserve both successes.
+        stamp = (self.dest/'conversion.json').stat().st_mtime_ns
+        shutil.copytree(self.src, bad, dirs_exist_ok=True)
+        self.assertEqual(self.run_cli('--workers', '8'), 0)
+        self.assertEqual((self.dest/'conversion.json').stat().st_mtime_ns, stamp)
+        summary = json.loads((self.output/'summary.json').read_text())
+        self.assertEqual(summary['failures'], [])
+        self.assertEqual([r['dataset'] for r in summary['tasks']], [bad.name, self.src.name, second.name])
+        complete = (self.output/'train.json').read_bytes()
+        self.assertEqual(len(json.loads(complete)), 3)
+        self.assertEqual(self.run_cli('--workers', '1'), 0)
+        self.assertEqual((self.output/'train.json').read_bytes(), complete)
+        self.assertEqual(json.loads((self.output/'summary.json').read_text()), summary)
+
+    def test_invalid_workers(self):
+        for workers in ('0', '-1', '1.5'):
+            with self.subTest(workers=workers), self.assertRaises(SystemExit) as error:
+                self.run_cli('--workers', workers)
+            self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.output.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

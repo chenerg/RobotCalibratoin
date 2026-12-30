@@ -2,14 +2,17 @@
 With --out swap red and blue on all three cameras and export joint-only 55D with 14 active channels.
 Use --sidecar for the previous numbers-only output on the source clock.
 """
-import hashlib
-from fractions import Fraction
-from tempfile import TemporaryDirectory
-from collections import defaultdict
 import argparse
+import hashlib
 import json
+import multiprocessing
+import os
 import sys
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pyarrow as pa
@@ -150,6 +153,7 @@ SLOTS = np.r_[0:6, 28, 7:13, 29]
 VIEWS = ('observation.images.cam_high', 'observation.images.cam_left_wrist',
          'observation.images.cam_right_wrist')
 EXPORT_VERSION = 3
+WORKER_THREADS = 0  # Keep the codec defaults for a serial run.
 DATA_PATH = 'data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet'
 VIDEO_PATH = 'videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4'
 
@@ -180,6 +184,8 @@ def checked_frames(path, fps, count, shape):
             require(video.codec_context.name == 'h264' and video.format.name == 'yuv420p',
                     f'{path}: unexpected output video format')
         video.thread_type = 'AUTO'
+        if WORKER_THREADS:
+            video.codec_context.thread_count = WORKER_THREADS
         n = 0
         for frame in container.decode(video):
             require(frame.pts is not None and abs(frame.pts * frame.time_base * fps - n) < .001,
@@ -197,6 +203,8 @@ def encode_rgb(src, dest, count, shape):
     samples = {}
     with av.open(str(dest), 'w', options={'video_track_timescale': '30000'}) as output:
         stream = output.add_stream('libx264', rate=FPS, options={'crf': '16', 'preset': 'veryfast'})
+        if WORKER_THREADS:
+            stream.codec_context.thread_count = WORKER_THREADS
         stream.height, stream.width = shape
         stream.pix_fmt = 'yuv420p'
         stream.gop_size = FPS
@@ -547,14 +555,50 @@ def export_task(root, output):
     return report
 
 
+def init_worker(workers):
+    """Bound nested parallelism while each process decodes and encodes a video."""
+    global WORKER_THREADS
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+    WORKER_THREADS = max(1, min(4, (cpus or 1) // (2 * workers)))
+    pa.set_cpu_count(WORKER_THREADS)
+    pa.set_io_thread_count(WORKER_THREADS)
+
+
+def run_task(task, out, pose, full):
+    # Only paths and small reports cross process boundaries.
+    try:
+        return export_task(task, out) if full else process(task, out, pose)
+    except Exception as exc:
+        return dict(dataset=task.name, error=f'{type(exc).__name__}: {exc}')
+
+
+def task_reports(tasks, out, pose, full, workers):
+    workers = min(workers, len(tasks))
+    print(f'{len(tasks)} datasets, workers={workers}', file=sys.stderr, flush=True)
+    if workers == 1:
+        for task in tasks:
+            yield run_task(task, out, pose, full)
+        return
+    # Spawn avoids inheriting PyAV and Arrow threads from the parent on Linux.
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'),
+                             initializer=init_worker, initargs=(workers,)) as pool:
+        jobs = [pool.submit(run_task, task, out, pose, full) for task in tasks]
+        for future in as_completed(jobs):
+            yield future.result()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('root', type=Path, help='Input task or parent of *_depth_flow_v3 tasks')
     ap.add_argument('--out', type=Path, help='Output root. Omit to audit source numeric data only')
+    ap.add_argument('--workers', type=int, default=1,
+                    help='Number of parallel task processes (default: 1, capped at the task count)')
     ap.add_argument('--sidecar', action='store_true', help='Legacy numeric Parquet only, source timestamps')
     ap.add_argument('--pose', choices=('none', 'base-link6', 'head-tip'), default='none',
                     help='Default: none (joints and grippers only). FK options require --sidecar')
     args = ap.parse_args()
+    if args.workers < 1:
+        ap.error('--workers must be a positive integer')
     root = args.root.resolve()
     tasks = ([root] if (root/'meta/info.json').is_file() else
              sorted(p for p in root.glob('*_depth_flow_v3') if p.is_dir()))
@@ -576,21 +620,23 @@ def main():
                 ap.error('This output directory belongs to another input root.')
             marker.write_text(str(root))
     failures, manifests, summaries = [], [], []
-    for task in tasks:
-        try:
-            if full:
-                report = export_task(task, args.out)
-                if report['train']:
-                    manifests.append(dict(lerobot_path=report['lerobot_path'], episodes=report['train']))
-                report = {k:v for k,v in report.items() if k not in ('train','input_stamp','output_stamp')}
-                summaries.append(report)
-            else:
-                report = process(task, args.out, args.pose)
-        except Exception as exc:
-            report = dict(dataset=task.name, error=f'{type(exc).__name__}: {exc}')
+    reports = task_reports(tasks, args.out, args.pose, full, args.workers)
+    for done, report in enumerate(reports, 1):
+        if 'error' in report:
             failures.append(report)
+        elif full:
+            if report['train']:
+                manifests.append(dict(lerobot_path=report['lerobot_path'], episodes=report['train']))
+            report = {k:v for k,v in report.items() if k not in ('train','input_stamp','output_stamp')}
+            summaries.append(report)
+        print(f'[{done}/{len(tasks)}] {report["dataset"]}: {"failed" if "error" in report else "done"}',
+              file=sys.stderr, flush=True)
         print(json.dumps(report, ensure_ascii=False), flush=True)
     if full:
+        # Completion order varies. Only the parent publishes the two shared files.
+        summaries.sort(key=lambda r: r['dataset'])
+        failures.sort(key=lambda r: r['dataset'])
+        manifests.sort(key=lambda r: r['lerobot_path'])
         save_json(args.out/'summary.json', dict(tasks=summaries, failures=failures, fps=FPS, pose='none'))
         save_json(args.out/'train.json', manifests)
     print(f'{len(tasks)} datasets, {len(failures)} failed', file=sys.stderr)
