@@ -2,17 +2,19 @@
 
 [`robotwin55.py`](robotwin55.py) 将 50 FPS 的 ALOHA `robotwin_depth_flow_v3` 数据转成 30 FPS 的 LeRobot v3。每个任务独立导出，保留全部帧、原有 episode 编号、关节角、夹爪开度和每段最后一帧的动作。源目录只读。
 
+**完整导出默认对三路视频逐帧交换红蓝通道，保留绿色通道。** 输入应为这批红蓝颠倒的 50 FPS 源视频。颜色正常的数据请勿使用此转换流程。
+
 只处理 `observation.images.cam_high`、`observation.images.cam_left_wrist` 和 `observation.images.cam_right_wrist`。转换器忽略 Depth、Flow3D 和 `images/` 下的中间图像，输出的视频索引、特征和统计仅包含三路 RGB。
 
 ## 运行
 
-使用 Python 3.10 或更新版本，支持 PyAV 14.2.0。在仓库根目录执行以下命令，将 `ROOT` 和 `OUT` 改为数据机上的实际路径。
+使用 Python 3.10 或更新版本，支持 PyAV 14.2.0，PyAV 需提供 `libx264` 编码器。在仓库根目录执行以下命令，将 `ROOT` 和 `OUT` 改为数据机上的实际路径。
 
 ```bash
 cd robotwin_process
 python -m pip install -r requirements.txt
 ROOT=/path/to/robotwin_depth_flow_v3
-OUT=/path/to/robotwin_rgb_30fps_55d
+OUT=/path/to/robotwin_rgb_corrected_30fps_55d
 
 # 只检查数值列和 episode 边界
 python robotwin55.py "$ROOT"
@@ -26,14 +28,18 @@ python -u robotwin55.py "$ROOT" --out "$OUT" --pose none
 
 完整导出只支持默认的 `--pose none`。如仅需原时间轴的独立数值 Parquet，可使用 `--sidecar --out 新目录`，该模式不处理视频。
 
-首次运行请使用新目录，预留三路 RGB 视频和数值文件所需的空间。重复同一条命令可按任务续跑。脚本会检查已完成任务的文件路径、大小和修改时间，拒绝覆盖有变更的任务。请勿同时向一个输出目录写入，也不要复用旧版九路视频的输出目录。
+**升级到校色版请改用新的 `--out`。** 输入仍指向 50 FPS 源目录。旧版转换结果不会被改写或作为校色结果续跑。新版本重复执行相同命令可以按任务续跑，会检查已完成任务的路径、文件大小和修改时间。不要并行写入同一输出根目录。
 
-如果旧脚本在首个视频分片报 `Cannot access 'time_base' as a decoder`，更新 `robotwin55.py` 后使用原来的输入和输出目录重跑即可。PyAV 14.2 会把输出流的 `time_base` 赋值转给解码器。修复版通过视频包时间戳和 MP4 轨道时间刻度控制帧率，无需升级 PyAV 或删除已完成的任务。
+## 视频校色与校验
+
+- 三路 RGB 均先解码为 `rgb24`，再按 `[2, 1, 0]` 交换红蓝通道一次。保持画面方向、分辨率和帧顺序。使用 H.264（`libx264`、`yuv420p`、CRF 16）重新编码。与旧版直接封装 AV1 相比，转换需要更多计算，输出体积会改变，有损编码会带来少量像素差异。建议按单任务试跑结果估算空间。
+- 每个分片都逐帧核验时间戳和帧数，抽查首帧、中间帧和末帧的颜色。每个任务的 `conversion.json` 记录 `color_correction=swap_red_blue` 和 `rgb_check`。其中 `mean_mae` 和 `max_mae` 分别是抽查帧相对红蓝互换参考图的平均和最大帧级平均绝对误差，像素范围为 0 至 255。
+- 脚本重新解码输出视频，按实际 RGB 像素计算每个 episode 和整个任务的通道统计。每个通道的最小值、最大值、均值和总体标准差使用 0 至 1 的量程，`count` 为帧数。
 
 ## 输出与训练
 
 ```text
-robotwin_rgb_30fps_55d/
+robotwin_rgb_corrected_30fps_55d/
   train.json
   summary.json
   RoboTwin__adjust_bottle/
@@ -59,7 +65,7 @@ robotwin_rgb_30fps_55d/
 
 ## 时间轴与字段
 
-视频只重新封装，不抽帧、插帧或重新编码。每个 RGB 分片须为单视频流，时间戳和 episode 索引须一致。脚本核对输入输出的帧数、时长、时间戳和压缩包内容。50 FPS 改为 30 FPS 后，播放时长变为原来的 5/3。例如每路 77,286 帧对应 42 分 56.20 秒。此调整只定义播放时间，不能据此推断仿真采样率。
+视频保留全部帧，不抽帧或插帧。每个 RGB 分片须为单视频流，时间戳和 episode 索引须一致。50 FPS 改为 30 FPS 后，播放时长变为原来的 5/3。例如每路 77,286 帧对应 42 分 56.20 秒。此调整只定义播放时间，不能据此推断仿真采样率。
 
 每段的 `timestamp = frame_index / 30`，`source_timestamp` 保留输入时间戳。各路视频的起止时间按分片内的帧号重新计算。训练读取器使用 `episodes.jsonl` 中的 `source_fps` 作为播放时钟，因此该字段为 30，另用 `original_fps` 记录 50。
 
@@ -76,4 +82,4 @@ robotwin_rgb_30fps_55d/
 
 ## 离线测试
 
-在本目录运行 `python -B -m unittest -v test_robotwin55`。测试使用带 `libsvtav1` 编码器的 FFmpeg 生成视频，覆盖 RGB 筛选、逐帧画面一致性、跨分片索引、掩码、训练统计、断点续跑和异常时间偏移。正式转换只需安装 [requirements.txt](requirements.txt) 中的 Python 依赖。
+在本目录运行 `python -B -m unittest -v test_robotwin55`。测试使用带 `libsvtav1` 编码器的 FFmpeg 生成视频，覆盖 三路 RGB 红蓝互换、逐通道颜色统计、跨分片索引、掩码、训练统计、断点续跑和异常时间偏移。正式转换只需安装 [requirements.txt](requirements.txt) 中的 Python 依赖。

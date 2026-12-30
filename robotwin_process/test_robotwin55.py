@@ -76,7 +76,8 @@ class Export30(unittest.TestCase):
         info = dict(codebase_version='v3.0', fps=50, robot_type='aloha', total_frames=80,
                     total_episodes=2, splits={'train':'0:2'}, features=features)
         rt.save_json(self.src/'meta/info.json', info)
-        rt.save_json(self.src/'meta/stats.json', {k: {'count':[80]} for k in features})
+        rt.save_json(self.src/'meta/stats.json', {k: {'count':[80], 'mean':[[[1]],[[0]],[[0]]]}
+                                                  for k in features})
         f = np.arange(80)%40
         ep = np.arange(80)//40
         q = np.random.default_rng(7).random((82,14),dtype=np.float32)
@@ -126,15 +127,41 @@ class Export30(unittest.TestCase):
             self.assertEqual(ep[f'stats/{key}/count'], [40])
             self.assertEqual(ep[f'videos/{key}/from_timestamp'],0 if i%2 else 40/30)
             self.assertEqual(info['features'][key]['info']['video.fps'],30)
-        rel = rt.VIDEO_PATH.format(video_key=rt.VIEWS[0], chunk_index=0, file_index=0)
-        with av.open(str(self.src/rel)) as before, av.open(str(self.dest/rel)) as after:
-            for i,(a,b) in enumerate(zip(before.decode(video=0),after.decode(video=0),strict=True)):
-                self.assertEqual(b.pts*b.time_base*30, i)
-                np.testing.assert_array_equal(a.to_ndarray(),b.to_ndarray())
-            self.assertEqual(i,79)
+        self.assertEqual(info['custom']['color_correction'], 'swap_red_blue')
+        image_stats = json.loads((self.dest/'meta/stats.json').read_text())
+        for key in self.rgb:
+            header = info['features'][key]['info']
+            self.assertEqual((header['video.codec'],header['video.pix_fmt']), ('h264','yuv420p'))
+            frames = []
+            for path in sorted((self.dest/'videos'/key).glob('*/*.mp4')):
+                with av.open(str(self.src/path.relative_to(self.dest))) as before, av.open(str(path)) as after:
+                    self.assertEqual(after.streams.video[0].average_rate, 30)
+                    pairs = zip(before.decode(video=0), after.decode(video=0), strict=True)
+                    for i,(a,b) in enumerate(pairs):
+                        self.assertEqual(b.pts*b.time_base*30, i)
+                        original = a.to_ndarray(format='rgb24').astype(np.int16)
+                        rgb = b.to_ndarray(format='rgb24')
+                        frames.append(rgb)
+                        # Test each channel independently, including unchanged green.
+                        error = np.abs(rgb - original[:,:,[2,1,0]]).mean(axis=(0,1))
+                        self.assertLess(error.max(), 15)
+                        self.assertLess(error.mean(), np.abs(rgb-original).mean()/2)
+            self.assertEqual(len(frames), 80)
+            decoded = np.asarray(frames)/255.
+            for metric in ('min','max','mean','std'):
+                reduce = getattr(np,metric)
+                np.testing.assert_allclose(np.ravel(image_stats[key][metric]), reduce(decoded,axis=(0,1,2)))
+                np.testing.assert_allclose(np.ravel(ep[f'stats/{key}/{metric}']), reduce(decoded[40:],axis=(0,1,2)))
         self.ignored[0].write_bytes(b'changes to ignored videos must not break resume')
-        with patch.object(rt,'stream_packets',side_effect=AssertionError('repeat remux')):
+        with patch.object(rt,'encode_rgb',side_effect=AssertionError('repeat encode')):
             self.assertEqual(self.run_cli('--pose','none'),0)
+
+    def test_reject_uncorrected_export_root(self):
+        self.output.mkdir()
+        (self.output/'.robotwin55-30hz-rgb').write_text(str(self.src.parent))
+        with self.assertRaises(SystemExit):
+            self.run_cli()
+        self.assertFalse((self.output/'train.json').exists())
 
     def test_invalid_offset(self):
         self.episodes[1][f'videos/{rt.VIEWS[0]}/from_timestamp'] += .02

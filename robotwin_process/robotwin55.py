@@ -1,5 +1,5 @@
 """Audit RoboTwin 50 Hz inputs or export full-frame 30 Hz LeRobot v3 datasets.
-With --out export only the three RGB cameras and joint-only 55D with 14 active channels.
+With --out swap red and blue on all three cameras and export joint-only 55D with 14 active channels.
 Use --sidecar for the previous numbers-only output on the source clock.
 """
 import hashlib
@@ -149,8 +149,7 @@ BLOCK = 32
 SLOTS = np.r_[0:6, 28, 7:13, 29]
 VIEWS = ('observation.images.cam_high', 'observation.images.cam_left_wrist',
          'observation.images.cam_right_wrist')
-RGB_STATS = tuple(f'stats/{key}/' for key in VIEWS)
-EXPORT_VERSION = 2
+EXPORT_VERSION = 3
 DATA_PATH = 'data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet'
 VIDEO_PATH = 'videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4'
 
@@ -166,44 +165,97 @@ def save_json(path, record):
     tmp.replace(path)
 
 
-def stream_packets(src, fps, count, shape, dest=None):
-    """Retain compressed samples and decode order. Check the entire presentation grid."""
+def checked_frames(path, fps, count, shape):
+    """Decode in presentation order, checking timestamps on the actual frames."""
     import av
-    from contextlib import ExitStack
-    digest = hashlib.sha256()
-    seen = bytearray(count)
-    with ExitStack() as stack:
-        container = stack.enter_context(av.open(str(src)))
-        require(len(container.streams) == len(container.streams.video) == 1, f'{src}: expected one video only')
+    with av.open(str(path)) as container:
+        require(len(container.streams) == len(container.streams.video) == 1, f'{path}: expected one video only')
         video = container.streams.video[0]
-        require((video.height, video.width) == shape, f'{src}: shape mismatch')
+        require((video.height, video.width) == shape, f'{path}: shape mismatch')
         require(video.average_rate == fps and video.frames in (0, count),
-                f'{src}: expected {count} frames at {fps}, got {video.frames} at {video.average_rate}')
+                f'{path}: expected {count} frames at {fps}, got {video.frames} at {video.average_rate}')
         require(video.duration is not None and abs(video.duration * video.time_base * fps - count) < .01,
-                f'{src}: video duration does not match episode spans')
-        if dest is not None:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            output = stack.enter_context(av.open(str(dest), 'w', options={'video_track_timescale': '30000'}))
-            # PyAV 14.2 forwards a stream.time_base assignment to the decoder.
-            # The MP4 muxer rescales each packet's 1/FPS time base to the track timescale.
-            target = output.add_stream_from_template(video, opaque=True)
-        for packet in container.demux(video):
-            if not packet.size:
-                continue
-            require(packet.pts is not None and packet.dts is not None, f'{src}: missing PTS/DTS')
-            scale = packet.time_base * fps
-            pts, dts = round(packet.pts * scale), round(packet.dts * scale)
-            require(0 <= pts < count and not seen[pts] and abs(packet.pts * scale - pts) < .001
-                    and abs(packet.dts * scale - dts) < .001, f'{src}: irregular timestamps at {pts}')
-            seen[pts] = 1
-            digest.update(f'{pts},{dts},{packet.size}:'.encode())
-            digest.update(packet)
-            if dest is not None:
-                packet.pts, packet.dts, packet.duration = pts, dts, 1
-                packet.time_base, packet.stream = Fraction(1, FPS), target
+                f'{path}: video duration does not match episode spans')
+        if fps == FPS:
+            require(video.codec_context.name == 'h264' and video.format.name == 'yuv420p',
+                    f'{path}: unexpected output video format')
+        video.thread_type = 'AUTO'
+        n = 0
+        for frame in container.decode(video):
+            require(frame.pts is not None and abs(frame.pts * frame.time_base * fps - n) < .001,
+                    f'{path}: irregular PTS at frame {n}')
+            require(n < count and (frame.height, frame.width) == shape, f'{path}: unexpected frame {n}')
+            yield frame.to_ndarray(format='rgb24')
+            n += 1
+        require(n == count, f'{path}: decoded {n} of {count} frames')
+
+
+def encode_rgb(src, dest, count, shape):
+    """Correct the source's BGR channel order exactly once, before YUV conversion."""
+    import av
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    samples = {}
+    with av.open(str(dest), 'w', options={'video_track_timescale': '30000'}) as output:
+        stream = output.add_stream('libx264', rate=FPS, options={'crf': '16', 'preset': 'veryfast'})
+        stream.height, stream.width = shape
+        stream.pix_fmt = 'yuv420p'
+        stream.gop_size = FPS
+        for i, image in enumerate(checked_frames(src, SOURCE_FPS, count, shape)):
+            rgb = np.ascontiguousarray(image[:, :, ::-1])
+            if i in (0, count//2, count-1):
+                samples[i] = rgb
+            frame = av.VideoFrame.from_ndarray(rgb, format='rgb24')
+            frame.pts, frame.time_base = i, Fraction(1, FPS)
+            for packet in stream.encode(frame):
                 output.mux(packet)
-        require(all(seen), f'{src}: missing video frames')
-    return digest.hexdigest()
+        for packet in stream.encode():
+            output.mux(packet)
+    return samples
+
+
+def rgb_stats(hist, frames):
+    """Per-channel population moments in [0,1], with LeRobot's (3,1,1) layout."""
+    weights = hist / hist.sum(axis=1, keepdims=True)
+    levels = np.arange(256) / 255.
+    mean = weights @ levels
+    var = (weights * (levels - mean[:, None])**2).sum(axis=1)
+    values = dict(min=hist.astype(bool).argmax(axis=1)/255.,
+                  max=(255-hist[:, ::-1].astype(bool).argmax(axis=1))/255.,
+                  mean=mean, std=np.sqrt(var))
+    return dict(count=[frames], **{k: v[:, None, None].tolist() for k,v in values.items()})
+
+
+def convert_videos(root, dest, plan, rows, stats):
+    totals = {key: np.zeros((3,256), dtype=np.int64) for key in VIEWS}
+    errors = []
+    for number, (rel, key, spans, shape) in enumerate(plan, 1):
+        print(f'{root.name} [{number}/{len(plan)}] {rel}', file=sys.stderr, flush=True)
+        count = spans[-1][1]
+        samples = encode_rgb(root/rel, dest/rel, count, shape)
+        # Compute statistics on decoded output, including the effects of chroma subsampling.
+        hist = np.zeros_like(totals[key])
+        section = 0
+        for i, rgb in enumerate(checked_frames(dest/rel, FPS, count, shape)):
+            if i in samples:
+                ref = samples[i].astype(np.int16)
+                corrected = np.abs(rgb - ref).mean()
+                unchanged = np.abs(rgb - ref[:, :, ::-1]).mean()
+                require(corrected <= unchanged + 1, f'{rel}: red/blue check failed at frame {i}')
+                errors.append(float(corrected))
+            for channel in range(3):
+                hist[channel] += np.bincount(rgb[:, :, channel].ravel(), minlength=256)
+            lo, hi, ep = spans[section]
+            if i + 1 == hi:
+                for metric, value in rgb_stats(hist, hi-lo).items():
+                    rows[ep][f'stats/{key}/{metric}'] = value
+                totals[key] += hist
+                hist.fill(0)
+                section += 1
+        require(section == len(spans), f'{rel}: incomplete episode spans')
+    frames = sum(row['length'] for row in rows)
+    for key in VIEWS:
+        stats[key] = rgb_stats(totals[key], frames)
+    return dict(samples=len(errors), mean_mae=float(np.mean(errors)), max_mae=max(errors))
 
 
 def video_plan(root, info, episodes):
@@ -216,7 +268,8 @@ def video_plan(root, info, episodes):
                 and not header.get('has_audio'), f'Unexpected source stream: {key}')
         shape = [header['video.height'], header['video.width'], header['video.channels']]
         features[key] = dict(dtype='video', shape=shape, names=['height', 'width', 'rgb'],
-                             info={**header, 'video.fps': float(FPS)})
+                             info={**header, 'video.fps': float(FPS), 'video.codec': 'h264',
+                                   'video.pix_fmt': 'yuv420p'})
         prefix = f'videos/{key}/'
         for ep in episodes:
             chunk, file = (int(ep[prefix + k]) for k in ('chunk_index', 'file_index'))
@@ -225,7 +278,7 @@ def video_plan(root, info, episodes):
             require(abs(lo - round(lo)) < .1 and abs(hi - round(hi)) < .1
                     and round(hi) - round(lo) == ep['length'], f'{rel}: off-grid span EP {ep["episode_index"]}')
             lo, hi = round(lo), round(hi)
-            files[rel].append((lo, hi))
+            files[rel].append((lo, hi, ep['episode_index']))
             ep[prefix + 'from_timestamp'], ep[prefix + 'to_timestamp'] = lo / FPS, hi / FPS
     inventory = {p.relative_to(root).as_posix() for key in VIEWS
                  for p in (root/'videos'/key).glob('*/*.mp4')}
@@ -233,10 +286,12 @@ def video_plan(root, info, episodes):
     plan = []
     for rel, spans in sorted(files.items()):
         last = 0
-        for lo, hi in sorted(spans):
+        spans.sort()
+        for lo, hi, _ in spans:
             require(lo == last and hi > lo, f'{rel}: gap/overlap near frame {lo}')
             last = hi
-        plan.append((rel, last, tuple(features[rel.split('/')[1]]['shape'][:2])))
+        key = rel.split('/')[1]
+        plan.append((rel, key, spans, tuple(features[key]['shape'][:2])))
     return features, plan
 
 
@@ -336,12 +391,8 @@ def export_tables(root, dest, final, info, data, s, a, starts):
             feature['names'] = dict(motors=NAMES)
         features[key] = feature
     stats = {k: basic_stats(x) for k, x in arrays.items()}
-    source_stats = json.loads((root/'meta/stats.json').read_text())
-    for key in VIEWS:
-        if key in source_stats:
-            stats[key] = source_stats[key]
     ep_path = next((root/'meta/episodes').glob('chunk-*/file-*.parquet'))
-    prefixes = RGB_STATS + tuple(f'videos/{key}/' for key in VIEWS)
+    prefixes = tuple(f'videos/{key}/' for key in VIEWS)
     ep_cols = [k for k in pq.ParquetFile(ep_path).schema_arrow.names
                if k in ('episode_index', 'dataset_from_index', 'dataset_to_index', 'length', 'tasks')
                or k.startswith(prefixes)]
@@ -383,7 +434,6 @@ def export_tables(root, dest, final, info, data, s, a, starts):
             for name, x in arrays.items():
                 for metric, value in basic_stats(x[lo:hi]).items():
                     row[f'stats/{name}/{metric}'] = value
-            row.update({k:v for k,v in ep.items() if k.startswith(RGB_STATS)})
             rows.append(row)
             # The training reader consumes source_fps as the playback clock.
             record = dict(episode_index=i, tasks=tasks, length=length, source_fps=float(FPS),
@@ -399,6 +449,7 @@ def export_tables(root, dest, final, info, data, s, a, starts):
                                row_group_size=hi-file_start)
                 file_number += 1
                 file_start = hi
+    color_check = convert_videos(root, dest, plan, rows, stats)
     index = meta/'episodes/chunk-000/file-000.parquet'
     index.parent.mkdir(parents=True)
     pq.write_table(pa.Table.from_pylist(rows), index, compression='zstd')
@@ -410,7 +461,7 @@ def export_tables(root, dest, final, info, data, s, a, starts):
                   mapping_55d=dict(available_dimensions=sorted(SLOTS.tolist()), pose='none',
                                    action='original action including terminal', reliability='availability mask'),
                   source_variant_index='-1 = unknown', subtask_annotation='whole-episode task instruction',
-                  video_encoding='RGB only, compressed packet copy')
+                  color_correction='swap_red_blue', video_encoding='libx264 yuv420p CRF 16')
     result = dict(codebase_version='v3.0', robot_type=info['robot_type'], total_episodes=len(rows),
                   total_frames=len(data), total_tasks=len(labels), chunks_size=info.get('chunks_size',1000),
                   fps=FPS, splits=info['splits'], data_path=DATA_PATH, video_path=VIDEO_PATH,
@@ -419,7 +470,7 @@ def export_tables(root, dest, final, info, data, s, a, starts):
                   total_videos=len(plan), total_chunks=chunk+1, total_subtasks=len(labels),
                   features=features, custom=custom)
     save_json(meta/'info.json', result)
-    return plan, training
+    return len(plan), training, color_check
 
 
 def check_tables(dest, data, s, a):
@@ -484,16 +535,13 @@ def export_task(root, output):
     with TemporaryDirectory(dir=output, prefix='.building-') as tmp:
         dest = Path(tmp)/final.name
         dest.mkdir()
-        plan, train = export_tables(root, dest, final, info, data, s, a, starts)
+        videos, train, color_check = export_tables(root, dest, final, info, data, s, a, starts)
         check_tables(dest, data, s, a)
-        for number, (rel, count, shape) in enumerate(plan, 1):
-            print(f'{task} [{number}/{len(plan)}] {rel}', file=sys.stderr, flush=True)
-            digest = stream_packets(root/rel, SOURCE_FPS, count, shape, dest/rel)
-            require(digest == stream_packets(dest/rel, FPS, count, shape), f'Packet mismatch: {rel}')
         require(file_stamp(root) == source_stamp, f'{root} changed during conversion')
         report.update(source=str(root), input_stamp=source_stamp, output_stamp=file_stamp(dest), version=EXPORT_VERSION,
                       lerobot_path=str(final), train=train, pose='none', fps=FPS, original_fps=SOURCE_FPS,
-                      videos=len(plan), duration_per_view_s=len(data)/FPS, checked_packet_payloads=True)
+                      videos=videos, duration_per_view_s=len(data)/FPS,
+                      color_correction='swap_red_blue', rgb_check=color_check)
         save_json(dest/'conversion.json', report)
         dest.rename(final)
     return report
@@ -517,7 +565,9 @@ def main():
         args.out = args.out.resolve()
         if any(args.out == p or p in args.out.parents or args.out in p.parents for p in tasks):
             ap.error('Keep output separate from input tasks.')
-        marker = args.out/'.robotwin55-30hz-rgb'
+        marker = args.out/'.robotwin55-30hz-rgb-swap-rb'
+        if full and (args.out/'.robotwin55-30hz-rgb').exists():
+            ap.error('This output predates color correction. Use a new --out for corrected RGB videos.')
         if args.out.exists() and (not full or (any(args.out.iterdir()) and not marker.is_file())):
             ap.error('Choose a new directory or an existing 30 Hz export root.')
         args.out.mkdir(parents=True, exist_ok=True)
