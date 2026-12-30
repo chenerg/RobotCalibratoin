@@ -2,7 +2,36 @@ import unittest
 
 import numpy as np
 
-from filter_episodes import flagged_transitions
+from filter_episodes import flagged_transitions, has_full_turn
+
+
+class JointRangeTest(unittest.TestCase):
+    def test_full_turn_in_either_direction(self):
+        for joint in (*range(6), *range(7, 13)):
+            with self.subTest(joint=joint):
+                state = np.zeros((5, 14))
+                state[:, joint] = np.radians([0, 90, -180, -90, 0])
+                self.assertFalse(has_full_turn(state[:-1]))
+                self.assertTrue(has_full_turn(state))
+                self.assertTrue(has_full_turn(-state))
+
+    def test_reversal_and_grippers(self):
+        state = np.zeros((6, 14))
+        state[:, [6, 13]] = np.arange(6)[:, None] * 2
+        state[:, 0] = np.radians([0, 100, 50, 170, 290, 365])
+        self.assertFalse(has_full_turn(state[:-1]))
+        self.assertTrue(has_full_turn(state))
+
+    def test_back_and_forth_and_wrap_boundary(self):
+        state = np.zeros((5, 14))
+        state[:, 12] = np.radians([170, -170, -20, -170, 170])
+        state[:, 5] = np.radians([0, 120, 0, 120, 0])
+        self.assertFalse(has_full_turn(state))
+
+    def test_invalid_observations(self):
+        for state in (np.zeros((0, 14)), np.zeros((2, 13)), np.full((2, 14), np.nan)):
+            with self.assertRaises(ValueError):
+                has_full_turn(state)
 
 
 class FilterTest(unittest.TestCase):

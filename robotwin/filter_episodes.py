@@ -1,4 +1,4 @@
-"""Build a LeRobot train manifest from RoboTwin 30 Hz dual-arm EEF trajectories."""
+"""Filter RoboTwin 30 Hz end-effector and joint trajectories for training."""
 
 import argparse
 import json
@@ -29,6 +29,18 @@ def flagged_transitions(state, cm=5.0, degrees=12.0):
     return np.flatnonzero(((distance > cm) | (angle > degrees)).any(axis=1))
 
 
+def has_full_turn(state):
+    """Check the unwrapped angular range of each joint within one episode."""
+    if state.ndim != 2 or state.shape[1] != 14 or not len(state):
+        raise ValueError(f"Invalid observation.state shape: {state.shape}")
+    # Each arm has six angles in radians followed by one gripper opening.
+    joints = state.reshape(-1, 2, 7)[:, :, :6].astype(np.float64)
+    if not np.isfinite(joints).all():
+        raise ValueError("Non-finite joint angle")
+    angles = np.unwrap(joints, axis=0)
+    return bool(np.any(np.ptp(angles, axis=0) >= 2 * np.pi))
+
+
 def scan(dataset, cm, degrees):
     import pyarrow.parquet as pq
 
@@ -47,18 +59,23 @@ def scan(dataset, cm, degrees):
         return pq.read_table(files, columns=columns, use_threads=False)
 
     meta = read("meta/episodes", ["episode_index", "length"]).to_pylist()
-    data = read("data", ["episode_index", "frame_index", "state_unified"])
+    data = read("data", ["episode_index", "frame_index", "state_unified", "observation.state"])
     if len(meta) != count or len(data) != info["total_frames"]:
         raise ValueError(f"{dataset}: metadata count mismatch")
     ids = data["episode_index"].to_numpy()
     frames = data["frame_index"].to_numpy()
-    states = data["state_unified"].combine_chunks()
-    if states.null_count or not len(data):
-        raise ValueError(f"{dataset}: missing states")
+    def matrix(column):
+        states = data[column].combine_chunks()
+        if states.null_count or not len(data):
+            raise ValueError(f"{dataset}: missing {column}")
+        values = states.values.to_numpy().reshape(len(data), -1)
+        if hasattr(states, "offsets") and not np.all(np.diff(states.offsets.to_numpy()) == values.shape[1]):
+            raise ValueError(f"{dataset}: inconsistent {column} dimensions")
+        return values
+
     # A Parquet file may contain several episodes. Slice only after joining shards.
-    values = states.values.to_numpy().reshape(len(data), -1)
-    if hasattr(states, "offsets") and not np.all(np.diff(states.offsets.to_numpy()) == values.shape[1]):
-        raise ValueError(f"{dataset}: inconsistent state dimensions")
+    values = matrix("state_unified")
+    observations = matrix("observation.state")
     keep = []
     offset = 0
     for i, row in enumerate(sorted(meta, key=lambda x: x["episode_index"])):
@@ -71,9 +88,10 @@ def scan(dataset, cm, degrees):
         if start <= i < stop:
             try:
                 hits = flagged_transitions(values[part], cm, degrees)
+                full_turn = has_full_turn(observations[part])
             except ValueError as exc:
                 raise ValueError(f"{dataset} episode {i}: {exc}") from exc
-            if not hits.size:
+            if not hits.size and not full_turn:
                 keep.append(i)
     if offset != len(data):
         raise ValueError(f"{dataset}: episode lengths do not cover all frames")
