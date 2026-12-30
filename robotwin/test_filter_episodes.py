@@ -2,7 +2,8 @@ import unittest
 
 import numpy as np
 
-from filter_episodes import flagged_transitions, has_full_turn
+from filter_episodes import (directional_turn, episode_hits, flagged_transitions,
+                             has_full_turn, large_loop)
 
 
 class JointRangeTest(unittest.TestCase):
@@ -59,6 +60,61 @@ class FilterTest(unittest.TestCase):
             self.s[1, 20] = bad
             with self.assertRaises(ValueError):
                 flagged_transitions(self.s)
+
+
+class MotionTest(unittest.TestCase):
+    def test_turn_limits_and_reversal(self):
+        self.assertIsNone(directional_turn(np.linspace(0, 300, 122)))
+        self.assertIsNone(directional_turn(np.linspace(0, 299, 121)))
+        self.assertIsNone(directional_turn(np.array([0, 100, 60, 180, 300])))
+        x = np.r_[np.zeros(10), np.linspace(0, -300, 121)]
+        self.assertEqual(directional_turn(x),
+                         dict(start=10, end=130, net_deg=-300, consistency=1))
+
+    def test_joint_selection_and_wrap(self):
+        state = np.zeros((101, 30))
+        state[:, [20, 27]] = 1
+        obs = np.zeros((101, 14))
+        x = np.linspace(0, 320, 101)
+        obs[:] = np.radians((x[:, None] + 180) % 360 - 180)
+        hits = episode_hits(state, obs)
+        self.assertEqual([(h["rule"], h["arm"], h["joint"]) for h in hits],
+                         [("R4", arm, j) for arm in ("left", "right") for j in (1, 4, 6)])
+
+    def setUp(self):
+        self.base = np.linspace(0, 200, 101)
+        theta = np.radians(np.linspace(0, 300, 101))
+        self.pos = 20 * np.column_stack((np.cos(theta), np.zeros(101), np.sin(theta)))
+        self.grip = np.zeros(101)
+
+    def test_loop_requires_same_window_and_gripper_state(self):
+        hit = large_loop(self.pos, self.grip, -self.base)
+        self.assertAlmostEqual(hit["sweep_deg"], 300, delta=0.01)
+        self.assertAlmostEqual(hit["base_deg"], -200)
+        self.assertIsNone(large_loop(self.pos, self.grip, self.base * .89))
+        self.assertIsNone(large_loop(self.pos * .5, self.grip, self.base))
+        self.assertIsNone(large_loop(self.pos, self.grip, np.r_[0, np.full(100, 179)]))
+        self.grip[50:] = 1
+        self.assertIsNone(large_loop(self.pos, self.grip, self.base))
+
+    def test_base_motion_outside_arc(self):
+        pos = np.vstack((self.pos, np.tile(self.pos[-1], (100, 1))))
+        base = np.r_[np.zeros(100), self.base]
+        self.assertIsNone(large_loop(pos, np.zeros(len(base)), base))
+
+    def test_evidence_for_all_rules(self):
+        state = np.zeros((101, 30))
+        state[:, [20, 27]] = 1
+        state[1:, 14] = .06
+        state[1:, 17:21] = [0, 1, 0, 0]
+        state[:, 21:24] = self.pos / 100
+        obs = np.zeros((101, 14))
+        obs[:, 7] = np.radians(self.base * 2)
+        hits = episode_hits(state, obs)
+        self.assertEqual([h["rule"] for h in hits], ["R1", "R2", "R3", "R4", "R5"])
+        self.assertEqual([h["arm"] for h in hits], ["left"] * 2 + ["right"] * 3)
+        self.assertEqual(hits[-1]["end"], 100)
+        self.assertEqual(hits[0]["distance_cm"], 6)
 
 
 if __name__ == "__main__":
