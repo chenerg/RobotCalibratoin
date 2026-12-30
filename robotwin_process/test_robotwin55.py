@@ -1,10 +1,12 @@
 """Offline integration tests. Requires FFmpeg with libsvtav1 for fixture creation."""
+import io
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -175,7 +177,17 @@ class Export30(unittest.TestCase):
         shutil.copytree(self.src, second)
         bad = self.src.parent/'bad_depth_flow_v3'
         bad.mkdir()
-        self.assertEqual(self.run_cli('--workers', '2'), 1)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(self.run_cli('--workers', '2'), 1)
+        reports = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertCountEqual([r['dataset'] for r in reports], [self.src.name, second.name, bad.name])
+        self.assertNotIn('\r', stderr.getvalue())
+        self.assertNotIn('videos/observation.', stderr.getvalue())
+        self.assertIn('[3/3] elapsed ', stderr.getvalue())
+        self.assertIn('ETA 00:00 skipped=0 failed=1', stderr.getvalue())
+        logs = list((self.output/'logs').glob('worker-*.log'))
+        self.assertTrue(any('videos/observation.' in f.read_text(errors='replace') for f in logs))
         summary = json.loads((self.output/'summary.json').read_text())
         self.assertEqual([r['dataset'] for r in summary['failures']], [bad.name])
         self.assertEqual([r['dataset'] for r in summary['tasks']], [self.src.name, second.name])
@@ -209,6 +221,32 @@ class Export30(unittest.TestCase):
                 self.run_cli('--workers', workers)
             self.assertEqual(error.exception.code, 2)
         self.assertFalse(self.output.exists())
+
+
+class ProgressTest(unittest.TestCase):
+    def test_interactive_progress_includes_resumed_and_failed_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'tasks'
+            for name in ('cached', 'broken', 'new'):
+                (root/(name+'_depth_flow_v3')).mkdir(parents=True)
+            reports = [
+                dict(dataset='cached', train=[], _resumed=True),
+                dict(dataset='broken', error='bad frame'),
+                dict(dataset='new', train=[]),
+            ]
+            stdout, stderr = io.StringIO(), io.StringIO()
+            stdout.isatty = stderr.isatty = lambda: True
+            argv = ['robotwin55.py', str(root), '--out', str(Path(tmp)/'out'), '--workers', '2']
+            with (patch.object(sys, 'argv', argv), patch.object(rt, 'task_reports', return_value=reports),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                self.assertEqual(rt.main(), 1)
+            self.assertEqual(stdout.getvalue(), '')
+            text = stderr.getvalue()
+            self.assertIn('0/3 elapsed', text)
+            self.assertIn('3/3 elapsed', text)
+            self.assertIn('ETA 00:00', text)
+            self.assertIn('skipped=1 failed=1', text)
+            self.assertEqual(text.count('broken failed: bad frame'), 1)
 
 
 if __name__ == '__main__':

@@ -10,13 +10,18 @@ import os
 import sys
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+from shutil import get_terminal_size
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import monotonic
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from tqdm import tqdm
 
 NAMES = [side + '_' + name for side in ('left', 'right') for name in
          ('waist', 'shoulder', 'elbow', 'forearm_roll', 'wrist_angle', 'wrist_rotate', 'gripper')]
@@ -237,7 +242,8 @@ def convert_videos(root, dest, plan, rows, stats):
     totals = {key: np.zeros((3,256), dtype=np.int64) for key in VIEWS}
     errors = []
     for number, (rel, key, spans, shape) in enumerate(plan, 1):
-        print(f'{root.name} [{number}/{len(plan)}] {rel}', file=sys.stderr, flush=True)
+        if WORKER_THREADS:  # Redirected to this process's log by init_worker.
+            print(f'{root.name} [{number}/{len(plan)}] {rel}', file=sys.stderr, flush=True)
         count = spans[-1][1]
         samples = encode_rgb(root/rel, dest/rel, count, shape)
         # Compute statistics on decoded output, including the effects of chroma subsampling.
@@ -538,7 +544,7 @@ def export_task(root, output):
         require(report['source'] == str(root) and report['input_stamp'] == source_stamp
                 and report['output_stamp'] == file_stamp(final) and report['version'] == EXPORT_VERSION,
                 f'{final}: inputs or output changed, select a fresh output directory')
-        return report
+        return dict(report, _resumed=True)
     info, data, s, a, starts, report = load_task(root)
     with TemporaryDirectory(dir=output, prefix='.building-') as tmp:
         dest = Path(tmp)/final.name
@@ -555,9 +561,14 @@ def export_task(root, output):
     return report
 
 
-def init_worker(workers):
+def init_worker(workers, log_dir):
     """Bound nested parallelism while each process decodes and encodes a video."""
     global WORKER_THREADS
+    if log_dir is not None:
+        # Native codec/Arrow diagnostics can bypass Python's sys.stderr.
+        with (log_dir / f'worker-{os.getpid()}.log').open('ab') as log:
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
     WORKER_THREADS = max(1, min(4, (cpus or 1) // (2 * workers)))
     pa.set_cpu_count(WORKER_THREADS)
@@ -573,18 +584,44 @@ def run_task(task, out, pose, full):
 
 
 def task_reports(tasks, out, pose, full, workers):
-    workers = min(workers, len(tasks))
-    print(f'{len(tasks)} datasets, workers={workers}', file=sys.stderr, flush=True)
     if workers == 1:
         for task in tasks:
             yield run_task(task, out, pose, full)
         return
     # Spawn avoids inheriting PyAV and Arrow threads from the parent on Linux.
+    log_dir = out/'logs' if full else None
+    if log_dir is not None:
+        log_dir.mkdir(exist_ok=True)
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'),
-                             initializer=init_worker, initargs=(workers,)) as pool:
+                             initializer=init_worker, initargs=(workers, log_dir)) as pool:
         jobs = [pool.submit(run_task, task, out, pose, full) for task in tasks]
         for future in as_completed(jobs):
             yield future.result()
+
+
+@contextmanager
+def task_progress(total):
+    """Keep elapsed time live even during long intervals between completed tasks."""
+    with tqdm(total=total, desc='RoboTwin', file=sys.stderr, disable=not sys.stderr.isatty(),
+              mininterval=0, smoothing=0, ncols=get_terminal_size().columns or 80,
+              bar_format='{desc} {percentage:3.0f}%|{bar}| {n_fmt}/{total_fmt} '
+                         'elapsed {elapsed} ETA {remaining}{postfix}') as bar:
+        if bar.disable:
+            yield bar
+            return
+        stop = Event()
+
+        def refresh():
+            while not stop.wait(1):
+                bar.refresh()
+
+        timer = Thread(target=refresh, daemon=True)
+        timer.start()
+        try:
+            yield bar
+        finally:
+            stop.set()
+            timer.join()
 
 
 def main():
@@ -620,18 +657,42 @@ def main():
                 ap.error('This output directory belongs to another input root.')
             marker.write_text(str(root))
     failures, manifests, summaries = [], [], []
-    reports = task_reports(tasks, args.out, args.pose, full, args.workers)
-    for done, report in enumerate(reports, 1):
-        if 'error' in report:
-            failures.append(report)
-        elif full:
-            if report['train']:
-                manifests.append(dict(lerobot_path=report['lerobot_path'], episodes=report['train']))
-            report = {k:v for k,v in report.items() if k not in ('train','input_stamp','output_stamp')}
-            summaries.append(report)
-        print(f'[{done}/{len(tasks)}] {report["dataset"]}: {"failed" if "error" in report else "done"}',
-              file=sys.stderr, flush=True)
-        print(json.dumps(report, ensure_ascii=False), flush=True)
+    workers = min(args.workers, len(tasks))
+    print(f'{len(tasks)} datasets, workers={workers}', file=sys.stderr, flush=True)
+    started = monotonic()
+    resumed = 0
+    reports = task_reports(tasks, args.out, args.pose, full, workers)
+    with task_progress(len(tasks)) as bar:
+        for done, report in enumerate(reports, 1):
+            skipped = report.pop('_resumed', False)
+            resumed += int(skipped)
+            if 'error' in report:
+                failures.append(report)
+                tqdm.write(f'{report["dataset"]} failed: {report["error"]}', file=sys.stderr)
+            elif full:
+                if report['train']:
+                    manifests.append(dict(lerobot_path=report['lerobot_path'], episodes=report['train']))
+                report = {k:v for k,v in report.items() if k not in ('train','input_stamp','output_stamp')}
+                summaries.append(report)
+            # Cached tasks and quick failures should not inflate the estimated conversion rate.
+            excluded = resumed + len(failures)
+            if bar.disable:
+                elapsed = monotonic() - started
+                remaining = len(tasks) - done
+                completed = done - excluded
+                eta = '?' if remaining else '00:00'
+                if completed:
+                    eta = tqdm.format_interval(elapsed * remaining / completed)
+                print(f'[{done}/{len(tasks)}] elapsed {tqdm.format_interval(elapsed)} ETA {eta} '
+                      f'skipped={resumed} failed={len(failures)} {report["dataset"]}', file=sys.stderr, flush=True)
+            else:
+                bar.initial = excluded if done < len(tasks) else 0
+                bar.set_postfix_str(f'skipped={resumed} failed={len(failures)}', refresh=False)
+                bar.update()
+            if not sys.stdout.isatty():
+                print(json.dumps(report, ensure_ascii=False), flush=True)
+            elif not full:
+                tqdm.write(json.dumps(report, ensure_ascii=False), file=sys.stdout)
     if full:
         # Completion order varies. Only the parent publishes the two shared files.
         summaries.sort(key=lambda r: r['dataset'])
@@ -639,7 +700,8 @@ def main():
         manifests.sort(key=lambda r: r['lerobot_path'])
         save_json(args.out/'summary.json', dict(tasks=summaries, failures=failures, fps=FPS, pose='none'))
         save_json(args.out/'train.json', manifests)
-    print(f'{len(tasks)} datasets, {len(failures)} failed', file=sys.stderr)
+    print(f'{len(tasks)} datasets, {resumed} skipped, {len(failures)} failed, '
+          f'elapsed {tqdm.format_interval(monotonic() - started)}', file=sys.stderr)
     return int(bool(failures))
 
 

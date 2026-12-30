@@ -7,7 +7,9 @@
 | [三路 RGB 与关节数据转换](robotwin_process/README.md) | 50 FPS 的 `robotwin_depth_flow_v3` | 30 FPS LeRobot v3，三路视频均交换红蓝通道并保留全部帧。55 维向量仅启用关节和夹爪，生成训练清单和统计量 |
 | [历史数据轨迹筛选](robotwin/README.md) | 已含双臂末端位姿的 `robotwin_processed` | 按末端运动和关节转角筛选的训练清单 |
 
-三路 RGB 转换支持用 `--workers 4` 同时处理 4 个任务，详见[按任务并行与断点续跑](robotwin_process/README.md#按任务并行与断点续跑)。默认使用 `--pose none`，末端位姿槽位和掩码均为 0。请直接使用转换器生成的 `train.json`。历史轨迹筛选脚本需要有效的末端位姿。
+三路 RGB 转换支持用 `--workers 4` 同时处理 4 个任务。主进程显示总进度、耗时和预计剩余时间。详见[按任务并行与断点续跑](robotwin_process/README.md#按任务并行与断点续跑)和[总进度与日志](robotwin_process/README.md#总进度与日志)。
+
+转换默认使用 `--pose none`，末端位姿槽位和掩码均为 0。请直接使用转换器生成的 `train.json`。历史轨迹筛选脚本需要有效的末端位姿。
 
 ## 统一坐标系规范
 
