@@ -22,9 +22,23 @@ write_manifests(data["train"], data["excluded"], "train.json")
 ' && rm manifests.tmp
 ```
 
+## 输入目录
+
+`--root` 可以直接指向一个 LeRobot 数据集，也可以指向包含多个数据集的目录。脚本以 `meta/info.json` 识别根目录、一级子目录或二级子目录中的数据集，命中后停止向下查找。目录名不限，可混合以下布局。
+
+```text
+root/
+  task_a/meta/info.json
+  task_b/meta/info.json
+  RoboTwin__task_c/clean/meta/info.json
+  RoboTwin__task_c/randomized/meta/info.json
+```
+
+每个数据集独立读取训练划分，输出保留其绝对路径和原 episode 编号。仅支持符合下述 RoboTwin 字段、关节顺序及采样率的 LeRobot 数据。没有元数据标记的目录会跳过，已识别的数据集缺少必要字段时会报错。
+
 ## 筛选规则
 
-- 分别读取每个 `RoboTwin__<task>/{clean,randomized}` 的 `meta/info.json`、`meta/episodes` 和 `data`。只取 `splits.train` 指定的左闭右开区间，要求采样率为 30 Hz。
+- 分别读取每个数据集 的 `meta/info.json`、`meta/episodes` 和 `data`。只取 `splits.train` 指定的左闭右开区间，要求采样率为 30 Hz。
 - 用 `episode_index`、`frame_index` 和元数据长度检查边界。仅在同一 episode 内计算相邻帧变化。
 - `state_unified[14:21]` 为左臂，`[21:28]` 为右臂。前三维为米制位置，后四维为四元数。位移为欧氏距离乘 100，旋转为归一化四元数点积取绝对值后计算的最短旋转角。
 - **R1 / R2** 任一臂相邻帧的末端位移 > 5 cm 或旋转 > 12°，排除整条 episode。可用 `--cm` 和 `--degrees` 调整这两个阈值。

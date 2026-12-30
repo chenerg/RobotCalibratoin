@@ -256,6 +256,23 @@ def write_manifests(train, excluded, output, rejected=None):
             Path(path).write_text(text, encoding="utf-8")
 
 
+def discover_datasets(root):
+    """Find a dataset, direct children, or task/split directories in stable order."""
+    root = root.absolute()
+    if (root / "meta/info.json").is_file():
+        return [root]
+    datasets = []
+    for child in sorted(root.glob("*")):
+        if not child.is_dir():
+            continue
+        if (child / "meta/info.json").is_file():
+            datasets.append(child)
+        else:
+            datasets.extend(path for path in sorted(child.glob("*"))
+                            if (path / "meta/info.json").is_file())
+    return datasets
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
@@ -268,10 +285,9 @@ def main():
     args = parser.parse_args()
     if args.workers < 1 or not all(math.isfinite(x) and x > 0 for x in (args.cm, args.degrees)):
         parser.error("workers and thresholds must be positive and finite")
-    tasks = sorted(p for p in args.root.absolute().glob("RoboTwin__*") if p.is_dir())
-    if not tasks:
-        parser.error(f"No RoboTwin tasks found under {args.root}")
-    datasets = [p / d for p in tasks for d in ("clean", "randomized")]
+    datasets = discover_datasets(args.root)
+    if not datasets:
+        parser.error(f"No LeRobot datasets with meta/info.json found under {args.root}")
     with ThreadPoolExecutor(args.workers) as pool:
         results = pool.map(lambda p: scan(p, args.cm, args.degrees), datasets)
         manifest, excluded = [], []
@@ -285,7 +301,7 @@ def main():
         json.dump(dict(train=manifest, excluded=excluded), sys.stdout, allow_nan=False)
     else:
         write_manifests(manifest, excluded, args.output, args.excluded)
-    print(f"{len(tasks)} tasks, {sum(len(r['episodes']) for r in manifest)} episodes retained",
+    print(f"{len(datasets)} datasets, {sum(len(r['episodes']) for r in manifest)} episodes retained",
           file=sys.stderr)
 
 

@@ -1,9 +1,40 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from filter_episodes import (directional_turn, episode_hits, flagged_transitions,
-                             has_full_turn, large_loop)
+from filter_episodes import (directional_turn, discover_datasets, episode_hits,
+                             flagged_transitions, has_full_turn, large_loop)
+
+
+class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def dataset(self, name):
+        path = self.root / name
+        (path / "meta").mkdir(parents=True)
+        (path / "meta/info.json").write_text("{}")
+        return path
+
+    def test_direct_children_and_mixed_layout(self):
+        second = self.dataset("task_b")
+        first = self.dataset("task_a")
+        self.assertEqual(discover_datasets(self.root), [first, second])
+        randomized = self.dataset("RoboTwin__test/randomized")
+        clean = self.dataset("RoboTwin__test/clean")
+        self.assertEqual(discover_datasets(self.root), [clean, randomized, first, second])
+
+    def test_root_and_unrelated_directories(self):
+        (self.root / "logs").mkdir()
+        self.assertEqual(discover_datasets(self.root), [])
+        dataset = self.dataset("custom")
+        self.dataset("custom/nested")
+        self.assertEqual(discover_datasets(dataset), [dataset])
+        self.assertEqual(discover_datasets(self.root), [dataset])
 
 
 class JointRangeTest(unittest.TestCase):
