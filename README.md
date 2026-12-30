@@ -1,5 +1,14 @@
 # RobotCalibration
 
+## RoboTwin 数据处理
+
+| 工具 | 输入 | 输出 |
+| --- | --- | --- |
+| [三路 RGB 与关节数据转换](robotwin_process/README.md) | 50 FPS 的 `robotwin_depth_flow_v3` | 30 FPS LeRobot v3，保留全部帧。55 维向量仅启用关节和夹爪，生成训练清单和统计量 |
+| [历史数据轨迹筛选](robotwin/README.md) | 已含双臂末端位姿的 `robotwin_processed` | 按末端运动和关节转角筛选的训练清单 |
+
+三路 RGB 转换默认使用 `--pose none`，末端位姿槽位和掩码均为 0。请直接使用转换器生成的 `train.json`。历史轨迹筛选脚本需要有效的末端位姿。
+
 ## 统一坐标系规范
 
 本仓库后续接入、转换、标定和导出的所有数据都必须遵守以下定义。所有机型、左右臂和任务使用同一约定。原始记录保留其来源坐标系，转换为统一数据时必须显式完成坐标变换。
