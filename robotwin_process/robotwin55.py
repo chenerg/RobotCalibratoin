@@ -184,8 +184,9 @@ def stream_packets(src, fps, count, shape, dest=None):
         if dest is not None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             output = stack.enter_context(av.open(str(dest), 'w', options={'video_track_timescale': '30000'}))
+            # PyAV 14.2 forwards a stream.time_base assignment to the decoder.
+            # The MP4 muxer rescales each packet's 1/FPS time base to the track timescale.
             target = output.add_stream_from_template(video, opaque=True)
-            target.time_base = Fraction(1, 30000)
         for packet in container.demux(video):
             if not packet.size:
                 continue
