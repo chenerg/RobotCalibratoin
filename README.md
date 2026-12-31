@@ -56,14 +56,13 @@ G1 120s 和 OmniPicker 共用上游的 `AgiBotG1` 目录，各自通过 `metadat
 - **AgiBot 和三个 LingBot 数据集**按任务分配工作。每个 worker 依次转换一个任务内的 Episode，完成后领取下一个任务。只选一个任务时，即使设置 `--workers 4`，也只有一个 worker 负责转换。
 - **YAM** 按 Episode 分批分配工作。即使所有 Episode 都属于同一任务，也能由多个进程并行转换，主进程按原顺序汇总结果。
 
-统计阶段的并发方式因脚本而异。AgiBot 每个任务单独调用统计脚本，固定传入 `--workers 1`，不同任务可以同时计算统计量。YAM、G1 120s 和 OmniPicker 将转换时的 `--workers` 值传给外部统计脚本。Galaxea R1 Pro 的全局统计函数不接收该参数。
+统计阶段的并发方式因脚本而异。AgiBot 每个任务单独调用统计脚本，固定传入 `--workers 1`，不同任务可以同时计算统计量。YAM、G1 120s 和 OmniPicker 将转换时的 `--workers` 值传给公共统计脚本。Galaxea R1 Pro 的全局统计函数不接收该参数。
 
 ### 从仓库根目录启动
 
-在已安装对应依赖的环境中，按实际路径修改环境变量，再选择需要的命令执行。前四个数据集使用 Causal-WAM 的统计脚本，Galaxea R1 Pro 使用仓库自带的统计脚本。
+在已安装对应依赖的环境中，按实际路径修改环境变量，再选择需要的命令执行。五个数据集共用仓库内的 [动作统计脚本](common/compute_action_stats.py)，依赖 NumPy 和 PyArrow。转换无需检出 Causal-WAM-Veomni。前四个转换命令可用 `--stats-script` 指定其他版本。
 
 ```bash
-export CAUSAL_WAM_ROOT=/path/to/Causal-WAM-Veomni
 export OPENBLAS_NUM_THREADS=1
 DATA=/mnt/sfs/chenzhi/data
 

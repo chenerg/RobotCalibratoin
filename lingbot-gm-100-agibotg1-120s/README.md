@@ -6,7 +6,7 @@
 
 ## 运行
 
-在本目录执行。统计依赖外部 Causal-WAM 的 `scripts/causal_cosmos3/stats_scripts/compute_action_stats.py`，可设置 CAUSAL_WAM_ROOT 或指定 --stats-script。仅检查数据时可加 --skip-stats。
+在本目录执行。默认使用 [公共统计脚本](../common/compute_action_stats.py)，可用 `--stats-script` 指定其他版本。仅检查数据时可加 --skip-stats。
 
 ```bash
 python -m pip install -r requirements.txt
@@ -19,7 +19,7 @@ python tools/check.py /tmp/lingbot-gm-100-agibotg1-120s-sample
 --dry-run 检查清单、相机和源元数据，不读全部视频和帧表。--episodes 对每个所选任务生效。全量运行时去掉 --tasks 和 --episodes。--source 指向 standard_v3，--out 必须是源目录之外的新路径，--workers 默认 2，按任务并行。转换失败时临时文件自动清理。统计在输出发布后运行，失败时 summary.json 标为 pending，可用以下命令重算统计文件。
 
 ```bash
-python "$CAUSAL_WAM_ROOT/scripts/causal_cosmos3/stats_scripts/compute_action_stats.py" "$OUT/train.json" --workers 2 --block 32 --episode-window-index meta/unified_train_index.jsonl
+python ../common/compute_action_stats.py "$OUT/train.json" --workers 2 --block 32 --episode-window-index meta/unified_train_index.jsonl
 ```
 
 ## 数据约定

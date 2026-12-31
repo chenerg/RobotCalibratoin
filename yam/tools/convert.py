@@ -4,7 +4,6 @@ import argparse
 from collections import Counter
 import csv
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -354,9 +353,8 @@ def main():
     if not stats and cfg.get("stats_script"):
         stats = args.config.parent / cfg["stats_script"]
     if not stats:
-        wam = Path(os.environ.get("CAUSAL_WAM_ROOT", ROOT.parents[1] / "Causal-WAM-Veomni"))
-        stats = wam / "scripts/causal_cosmos3/stats_scripts/compute_action_stats.py"
-    require(stats.is_file(), "Set --stats-script or CAUSAL_WAM_ROOT")
+        stats = ROOT.parent / "common/compute_action_stats.py"
+    require(stats.is_file(), f"Missing statistics script: {stats}")
     out.parent.mkdir(parents=True, exist_ok=True)
     remaining = Counter(r["task"] for r in records.values())
     frames = sum(int(r["length"]) for r in records.values())

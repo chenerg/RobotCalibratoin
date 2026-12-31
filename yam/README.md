@@ -4,14 +4,13 @@
 
 ## 运行
 
-在 RobotCalibration/yam 目录使用 Python 3.11 或更新版本。归一化统计使用与 agibot 相同的 Causal-WAM-Veomni 脚本。可设置 CAUSAL_WAM_ROOT，或用 --stats-script 指定 compute_action_stats.py。命令行相对路径从当前目录计算，配置中的相对路径从配置文件目录计算。
+在 RobotCalibration/yam 目录使用 Python 3.11 或更新版本。默认使用 [公共统计脚本](../common/compute_action_stats.py)，可用 `--stats-script` 指定其他版本。命令行相对路径从当前目录计算，配置中的相对路径从配置文件目录计算。
 
 ```bash
 python -m pip install -r requirements.txt
 python tools/convert.py --dry-run
 python tools/test_conversion.py
 
-export CAUSAL_WAM_ROOT=/path/to/Causal-WAM-Veomni
 python tools/convert.py --out /path/to/yam_sample --episodes 0 2 8
 python tools/test_conversion.py /path/to/yam_sample
 python tools/convert.py --out /mnt/sfs/chenzhi/data/yam/standard_v4 --workers 4
@@ -22,7 +21,7 @@ python tools/convert.py --out /mnt/sfs/chenzhi/data/yam/standard_v4 --workers 4
 在可导入训练工程及 Torch、TorchVision、PyAV 的环境中检查样本加载和视频解码。
 
 ```bash
-PYTHONPATH="$CAUSAL_WAM_ROOT" python ../agibot/tools/check_lerobot.py /path/to/yam_sample/train.json
+PYTHONPATH=/path/to/Causal-WAM-Veomni python ../agibot/tools/check_lerobot.py /path/to/yam_sample/train.json
 ```
 
 ## 数据选择和标定

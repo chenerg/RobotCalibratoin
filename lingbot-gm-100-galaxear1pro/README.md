@@ -77,7 +77,7 @@ assets/r1.urdf 来自本项目五帧标定使用的 calibration/model/r1.urdf，
 
 ## 共享统计量
 
-tools/compute_action_stats.py 与 agibot 使用的 Causal-WAM 脚本一致，SHA-256 为 4c2179bdbf4927c9261388cb58f8c6f33bee94ceaa0b3796734e708ba3b4e621。global_stats.py 调用 collect 和 summarize，以 block=32、步长 1 统计 train.json 选中的窗口，每个有效起点等权。每个 BM 内独立构造窗口，按通道合并样本后计算全局均值、标准差和分位数。根目录 causal_action_stats.json 为唯一结果，各 BM 的 meta/causal_action_stats.json 以相对软链接引用。provenance.task_roots 和 task_sources 可追溯各组贡献。
+tools/compute_action_stats.py 通过相对软链接指向 [公共统计脚本](../common/compute_action_stats.py)，SHA-256 为 4c2179bdbf4927c9261388cb58f8c6f33bee94ceaa0b3796734e708ba3b4e621。global_stats.py 调用 collect 和 summarize，以 block=32、步长 1 统计 train.json 选中的窗口，每个有效起点等权。每个 BM 内独立构造窗口，按通道合并样本后计算全局均值、标准差和分位数。根目录 causal_action_stats.json 为唯一结果，各 BM 的 meta/causal_action_stats.json 以相对软链接引用。provenance.task_roots 和 task_sources 可追溯各组贡献。
 
 ## 已验证样本
 

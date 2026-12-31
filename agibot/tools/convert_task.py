@@ -18,7 +18,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import yaml
 
-from export_lerobot import WINDOW, check, export_task, indexed, jsonl, matrix, read, require, task_root, write
+from export_lerobot import DEFAULT_STATS, WINDOW, check, export_task, indexed, jsonl, matrix, read, require, task_root, write
 from joint_cache import fingerprint, trajectories
 from g1 import ROOT, TCP, URDF, head_tcp
 from unified55 import INFO, pack
@@ -237,19 +237,10 @@ def options():
 
 
 def stats_script(args):
-    explicit = args.stats_script or os.environ.get("AGIBOT_STATS_SCRIPT")
-    script = "scripts/causal_cosmos3/stats_scripts/compute_action_stats.py"
-    if explicit:
-        candidates = [Path(explicit)]
-    elif os.environ.get("CAUSAL_WAM_ROOT"):
-        candidates = [Path(os.environ["CAUSAL_WAM_ROOT"])/script]
-    else:
-        candidates = [ROOT.parents[1]/"Causal-WAM-Veomni"/script,
-                      ROOT.parents[1]/"work/loader_test/compute_action_stats.py"]
-    for path in candidates:
-        if path.is_file():
-            return path.resolve()
-    raise FileNotFoundError("Set CAUSAL_WAM_ROOT or --stats-script to the requested Causal-WAM branch")
+    path = Path(args.stats_script or os.environ.get("AGIBOT_STATS_SCRIPT") or DEFAULT_STATS)
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing statistics script: {path}")
+    return path.resolve()
 
 
 def main():

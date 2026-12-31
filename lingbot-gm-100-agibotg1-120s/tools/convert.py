@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 from functools import partial
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -274,11 +273,9 @@ def main():
     out = args.out.resolve()
     if args.out.is_symlink() or out.exists() or src in out.parents:
         p.error("Choose a new output directory outside the source")
-    stats = args.stats_script
-    if not stats and "CAUSAL_WAM_ROOT" in os.environ:
-        stats = Path(os.environ["CAUSAL_WAM_ROOT"])/"scripts/causal_cosmos3/stats_scripts/compute_action_stats.py"
-    if not args.skip_stats and (not stats or not stats.is_file()):
-        p.error("Provide --stats-script or CAUSAL_WAM_ROOT, or use --skip-stats")
+    stats = args.stats_script or ROOT.parent / "common/compute_action_stats.py"
+    if not args.skip_stats and not stats.is_file():
+        p.error(f"Missing statistics script: {stats}. Provide --stats-script or use --skip-stats")
     out.parent.mkdir(parents=True, exist_ok=True)
     with Progress(summary["robot"], min(args.workers, len(selected)), len(selected),
                   summary["episodes"], summary["frames"]) as progress:

@@ -19,6 +19,7 @@ CAMERAS = dict(head="observation.images.head", left="observation.images.left_wri
                right="observation.images.right_wrist")
 DATA = "data/chunk-{chunk_index:03d}/file-{file_index:06d}.parquet"
 WINDOW = "meta/unified_train_index.jsonl"
+DEFAULT_STATS = Path(__file__).resolve().parents[2] / "common/compute_action_stats.py"
 
 
 def task_root(source, task):
@@ -283,7 +284,7 @@ if __name__=="__main__":
     cli.add_argument("sidecars",type=Path,nargs="+",help="55D outputs from preview.py")
     cli.add_argument("--source",type=Path,required=True,help="Parent of task_* directories (canonical_55d takes precedence)")
     cli.add_argument("--out",type=Path,required=True)
-    cli.add_argument("--stats-script",type=Path,required=True,help="Branch compute_action_stats.py")
+    cli.add_argument("--stats-script",type=Path,default=DEFAULT_STATS,help="Override bundled compute_action_stats.py")
     cli.add_argument("--workers",type=int,default=1)
     cli.add_argument("--offline-cache",type=Path,help="Local sample metadata, task captions only, no video validation")
     export(cli.parse_args())
