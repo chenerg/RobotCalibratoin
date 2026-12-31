@@ -1,9 +1,34 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import pyarrow as pa
+import pyarrow.parquet as pq
 import unittest
 import numpy as np
-from convert import CAMERAS, CONFIG, TCP, inventory, mount_optical, pack
+from convert import CAMERAS, CONFIG, TCP, inventory, mount_optical, pack, metadata, lines, save
 
 
 class ConversionTest(unittest.TestCase):
+    def test_episode_sources(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = root / "AgiBotG1__BM-002/meta"
+            rows = [dict(episode_index=i, length=2070+i, tasks=["抓取"]) for i in range(2)]
+            for i, row in enumerate(rows):
+                chunk = meta / f"episodes/chunk-{i:03d}"
+                chunk.mkdir(parents=True)
+                pq.write_table(pa.Table.from_pylist([row]), chunk / "file-000.parquet")
+            save(meta / "info.json", dict(codebase_version="v3.0", fps=30, splits={"train":"0:2"}))
+            lines(meta / "qc_index.jsonl", [dict(episode_index=i, original_frames=2100) for i in range(2)])
+            lines(meta / "unified_train_index.jsonl", [])
+            self.assertEqual(metadata(root, "BM-002", {1:2071})[2], dict(enumerate(rows)))
+            with self.assertRaisesRegex(ValueError, "Length mismatch"):
+                metadata(root, "BM-002", {0:2100})
+            pq.write_table(pa.Table.from_pylist(rows), chunk / "file-001.parquet")
+            with self.assertRaisesRegex(ValueError, "Duplicate IDs"):
+                metadata(root, "BM-002", {0:2070})
+            lines(meta / "episodes.jsonl", rows)
+            self.assertEqual(metadata(root, "BM-002", {0:2070})[2][0], rows[0])
+
     def test_manifest(self):
         data = inventory()
         expected = {720:(44,6331,.2561802063),800:(56,8191,.153216875)}

@@ -48,6 +48,10 @@ def lines(path, records):
 def index(path):
     with path.open() as f:
         rows = [json.loads(line) for line in f if line.strip()]
+    return by_episode(rows, path)
+
+
+def by_episode(rows, path):
     lookup = {r["episode_index"]: r for r in rows}
     require(len(lookup) == len(rows), f"Duplicate IDs in {path}")
     return lookup
@@ -107,11 +111,28 @@ def matrix(b, k, width=55):
     return col.flatten().to_numpy().reshape(len(b),width)
 
 
+def episode_index(meta):
+    path = meta / "episodes.jsonl"
+    if path.exists():
+        return index(path)
+
+    directory = meta / "episodes"
+    files = sorted(directory.glob("chunk-*/*.parquet"))
+    if not files:
+        raise FileNotFoundError(f"Missing {path} and {directory}/chunk-*/*.parquet")
+    rows = []
+    for file in files:
+        rows.extend(pq.read_table(file, columns=["episode_index", "length", "tasks"]).to_pylist())
+    return by_episode(rows, directory)
+
+
 def metadata(src, task, wanted):
     root = src / ("AgiBotG1__" + task)
     meta = root / "meta"
     info = json.loads((meta/"info.json").read_text())
-    ep, qc, win = [index(meta/k) for k in ("episodes.jsonl","qc_index.jsonl","unified_train_index.jsonl")]
+    ep = episode_index(meta)
+    qc = index(meta / "qc_index.jsonl")
+    win = index(meta / "unified_train_index.jsonl")
     require(info["codebase_version"]=="v3.0" and info["fps"]==30 and
             info["splits"] == {"train":f"0:{len(ep)}"} and ep.keys()==qc.keys()
             and win.keys()<=qc.keys(), f"Unexpected source snapshot {task}")

@@ -39,7 +39,7 @@ python ../common/compute_action_stats.py "$OUT/train.json" --workers 2 --block 3
 
 直接使用 standard_v3 已归一化的夹爪值。每个 task_BM-xxx 保留任务内 episode_index，每条 episode 独立一个 Parquet，抽样时 ID 可不连续。videos 绝对软链指向源任务视频目录，三路保留独立偏移。train.json 也含绝对路径，移动输出或卸载源目录会影响读取。
 
-episode_mapping.jsonl 记录来源与输出位置。每个任务的 episode-qc.jsonl 保存源 QC 和训练排除原因。只有具备上游有效窗口、通过时间、视频区间和掩码检查的 episode 进入 train.json。统计按 meta/unified_train_index.jsonl 的半开窗口计算，block 为 32。源 QC 中 original_frames 可能包含已裁掉的尾帧，转换长度以 episodes.jsonl 和实际帧表为准。tools/check.py 对照源数据检查每条输出、训练索引和三个视角的起始帧。
+episode_mapping.jsonl 记录来源与输出位置。每个任务的 episode-qc.jsonl 保存源 QC 和训练排除原因。只有具备上游有效窗口、通过时间、视频区间和掩码检查的 episode 进入 train.json。统计按 meta/unified_train_index.jsonl 的半开窗口计算，block 为 32。源 QC 中 original_frames 可能包含已裁掉的尾帧，转换长度以轨迹元数据和实际帧表为准。优先读取 `meta/episodes.jsonl`，缺失时从 `meta/episodes/chunk-*/*.parquet` 读取 `episode_index`、`length` 和 `tasks`，无需修改源目录。tools/check.py 对照源数据检查每条输出、训练索引和三个视角的起始帧。
 
 ## TCP 投影检查
 
