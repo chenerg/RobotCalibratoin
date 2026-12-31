@@ -315,6 +315,28 @@ def export(src, out, records, cameras, workers, remaining, counts):
     return train
 
 
+def run_statistics(args, stats, workers, out):
+    manifest = out / "train.json"
+    root = out / "yam"
+    records = json.loads(manifest.read_text())
+    require(len(records) == 1 and Path(records[0]["lerobot_path"]).resolve() == root.resolve(),
+            f"Expected {manifest} to reference {root}")
+    require(records[0]["episodes"] and (root / WINDOW).is_file() and (root / "data").is_dir(),
+            f"Incomplete YAM export in {out}")
+    cmd = [
+        sys.executable, str(stats.resolve()), str(manifest), "--workers", str(workers),
+        "--block", str(BLOCK), "--episode-window-index", WINDOW,
+    ]
+    if args.stats_only:
+        cmd.append("--resume")
+    if args.scratch_dir:
+        cmd.extend(["--scratch-dir", str(args.scratch_dir)])
+    if args.quantile_workers:
+        cmd.extend(["--quantile-workers", str(args.quantile_workers)])
+    subprocess.run(cmd, check=True)
+    require((root / "meta/causal_action_stats.json").is_file(), "Missing statistics")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--config", type=Path, default=ROOT / "conversion.json")
@@ -322,6 +344,9 @@ def main():
     cli.add_argument("--out", type=Path)
     cli.add_argument("--workers", type=int)
     cli.add_argument("--stats-script", type=Path)
+    cli.add_argument("--stats-only", action="store_true", help="Resume statistics on an existing --out")
+    cli.add_argument("--scratch-dir", type=Path, help="Use a single scan and store all samples on disk instead of two passes")
+    cli.add_argument("--quantile-workers", type=int, help="Threads for per-channel binning and statistics")
     cli.add_argument("--episodes", type=int, nargs="+", help="Subset of the pinned whitelist")
     cli.add_argument("--dry-run", action="store_true", help="Offline whitelist and frame counts")
     args = cli.parse_args()
@@ -329,6 +354,22 @@ def main():
     src = (args.source or args.config.parent / cfg["source"]).absolute()
     workers = args.workers if args.workers is not None else cfg.get("workers", 2)
     require(workers > 0, "Expected positive worker count")
+    if args.quantile_workers is not None and args.quantile_workers < 1:
+        cli.error("--quantile-workers must be positive")
+    if args.scratch_dir and not args.scratch_dir.is_dir():
+        cli.error("--scratch-dir must be an existing directory")
+    if args.stats_only and (not args.out or args.episodes or args.dry_run):
+        cli.error("--stats-only requires --out and cannot be combined with --episodes or --dry-run")
+    if not args.dry_run:
+        stats = args.stats_script
+        if not stats and cfg.get("stats_script"):
+            stats = args.config.parent / cfg["stats_script"]
+        if not stats:
+            stats = ROOT.parent / "common/compute_action_stats.py"
+        require(stats.is_file(), f"Missing statistics script: {stats}")
+    if args.stats_only:
+        run_statistics(args, stats, workers, args.out.absolute())
+        return
     records, cameras = selection(args.episodes)
     print(
         json.dumps(
@@ -347,14 +388,8 @@ def main():
     out = args.out.absolute()
     require(
         not out.exists() and not args.out.is_symlink() and src.resolve() not in out.resolve().parents,
-        "Choose a new output outside the source directory",
+        "Choose a new output outside the source directory, or use --stats-only for a completed export",
     )
-    stats = args.stats_script
-    if not stats and cfg.get("stats_script"):
-        stats = args.config.parent / cfg["stats_script"]
-    if not stats:
-        stats = ROOT.parent / "common/compute_action_stats.py"
-    require(stats.is_file(), f"Missing statistics script: {stats}")
     out.parent.mkdir(parents=True, exist_ok=True)
     remaining = Counter(r["task"] for r in records.values())
     frames = sum(int(r["length"]) for r in records.values())
@@ -368,21 +403,7 @@ def main():
         manifest = out / "train.json"
         write(manifest, [{"lerobot_path": str(out / "yam"), "episodes": train}])
         progress.report("statistics")
-        subprocess.run(
-            [
-                sys.executable,
-                str(stats.resolve()),
-                str(manifest),
-                "--workers",
-                str(workers),
-                "--block",
-                str(BLOCK),
-                "--episode-window-index",
-                WINDOW,
-            ],
-            check=True,
-        )
-        require((out / "yam/meta/causal_action_stats.json").is_file(), "Missing statistics")
+        run_statistics(args, stats, workers, out)
     print((out / "summary.json").read_text())
 
 

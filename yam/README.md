@@ -16,13 +16,32 @@ python tools/test_conversion.py /path/to/yam_sample
 python tools/convert.py --out /mnt/sfs/chenzhi/data/yam/standard_v4 --workers 4
 ```
 
---dry-run 仅核对白名单及数量。--episodes 只能选白名单内的子集。--out 应为源目录外的新目录。转换按原 episode_index 升序读取三份 JSONL，核对来源编号、任务、长度和帧序。多进程分批处理，按原编号写入。统计脚本按整个数据集聚合训练窗口，需为全部活动通道的统计预留内存。视频使用指向源 videos 的绝对软链接。移动目录后需同步调整链接、清单绝对路径和统计。
+--dry-run 仅核对白名单及数量。--episodes 只能选白名单内的子集。--out 应为源目录外的新目录。转换按原 episode_index 升序读取三份 JSONL，核对来源编号、任务、长度和帧序。多进程分批处理，按原编号写入。统计脚本默认分两遍扫描训练窗口，保留全部有效样本的统计权重。视频使用指向源 videos 的绝对软链接。移动目录后需同步调整链接、清单绝对路径和统计。
 
 在可导入训练工程及 Torch、TorchVision、PyAV 的环境中检查样本加载和视频解码。
 
 ```bash
 PYTHONPATH=/path/to/Causal-WAM-Veomni python ../agibot/tools/check_lerobot.py /path/to/yam_sample/train.json
 ```
+
+## 统计进度与中断恢复
+
+进入 `YAM statistics` 时，转换已完成。公共统计脚本默认读取两遍 Parquet，每遍单独报告进度。处理完文件后约每 30 秒记录一次进度，单个文件耗时较长时，间隔会延长。
+
+- `pass=1/2 coarse` 按 float32 数值排序键的高 16 位分桶，计算均值、极值和分位数目标桶。
+- `pass=2/2 fine` 按目标桶的低 16 位计数，同时累加与均值的平方差。每个通道最多细分 4 个桶。
+- `quantiles state` 和 `quantiles action` 按相邻秩对应的原始 float32 值做线性插值。结果与全量排序的分位数一致，分批累加均值和标准差可能产生浮点舍入差异。
+
+`processed` 是本遍累计处理的样本字节数。两遍模式只保留分桶计数和有限的批次缓存，不写样本临时文件。单个根目录由一个进程读取和编码，`--quantile-workers` 控制并行分桶和汇总的线程数。
+
+进入统计阶段后可以按 Ctrl+C 中断。确认原统计进程已退出，且输出目录已有 `train.json` 和完整的 `yam/`，可在仓库的 `yam/` 目录单独运行统计。将 OUT 改为原来的 --out。`--stats-only` 会复用匹配的完整统计结果。若统计中途退出，只从头计算统计，保留所有已转换的 Parquet。
+
+```bash
+OUT=/mnt/sfs/chenzhi/data/yam/standard_v4
+python tools/convert.py --out "$OUT" --stats-only
+```
+
+默认运行无需指定临时目录。显式指定 `--scratch-dir /path/to/local-ssd` 会切换到单遍磁盘模式，需要在已有目录暂存全部样本。YAM 每个有效窗口占 28 × (1 + 32) × 4 字节，训练窗口覆盖接近全部帧时约需 250 GiB。
 
 ## 数据选择和标定
 

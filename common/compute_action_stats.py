@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: OpenMDW-1.1
 """Compute exact unified55 statistics separately for each LeRobot v3 root.
 
-Collect active channels in RAM and write only <root>/meta/causal_action_stats.json.
+Use two bounded-memory scans by default and write only <root>/meta/causal_action_stats.json.
 Every valid full block start has equal weight. Episodes must be stored in a single
 Parquet file, as in the Cosmos3 frame reader. No video, Torch or trainer imports.
 """
@@ -11,9 +11,11 @@ import glob
 import hashlib
 import json
 import os
+import tempfile
 import time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -69,23 +71,178 @@ def sanitize(x, mask):
     return x, bad
 
 
-def encode(anchors, targets, mask):
-    """Block-relative scalars and inverse(anchor) * target in xyzw order."""
-    delta = targets - anchors[:, None, :]
-    delta[:, :, 28:42] = targets[:, :, 28:42]
+def relative_rotation(anchor, target):
+    """inverse(anchor) * target in xyzw order, with contiguous component arrays."""
+    ax, ay, az, aw = anchor
+    bx, by, bz, bw = target
+    ax, ay, az = -ax, -ay, -az
+    x = aw * bx + bw * ax + (ay * bz - az * by)
+    y = aw * by + bw * ay + (az * bx - ax * bz)
+    z = aw * bz + bw * az + (ax * by - ay * bx)
+    w = aw * bw - (ax * bx + ay * by + az * bz)
+    norm = np.maximum(np.sqrt(x * x + y * y + z * z + w * w), 1e-8)
+    for component in (x, y, z, w):
+        component /= norm
+    flip = w < 0
+    # At 180 degrees use the same largest-component tie break as unit().
+    zero = w == 0
+    if zero.any():
+        q = np.stack([c[zero] for c in (x, y, z, w)], axis=-1)
+        flip[zero] = np.take_along_axis(q, np.abs(q).argmax(-1, keepdims=True), axis=-1)[:, 0] < 0
+    for component in (x, y, z, w):
+        np.negative(component, out=component, where=flip)
+        yield component
+
+
+def append_actions(columns, x, y, mask, chosen, block):
+    # Overlapping windows share the same targets. Normalize once per input frame
+    # and emit only active channels, in block-major order, without a 55D cube.
+    scalars = mask.copy()
+    rotations = {}
     for group in ROTATIONS:
         if mask[group].all():
-            a, b = unit(anchors[:, None, group]), unit(targets[:, :, group])
-            av, bv = -a[..., :3], b[..., :3]
-            xyz = a[..., 3:] * bv + b[..., 3:] * av + np.cross(av, bv)
-            w = a[..., 3:] * b[..., 3:] - (av * bv).sum(-1, keepdims=True)
-            delta[:, :, group] = unit(np.concatenate([xyz, w], axis=-1))
-    return delta.reshape(-1, 55)
+            scalars[group] = False
+            rotations[group.start] = (unit(x[:, group]).T.copy(), unit(y[:, group]).T.copy())
+    x, y = np.ascontiguousarray(x.T), np.ascontiguousarray(y.T)
+    windows = np.lib.stride_tricks.sliding_window_view(y, block, axis=1)
+    for offset in range(0, len(chosen), 2048):
+        ids = chosen[offset : offset + 2048]
+        starts = slice(ids[0], ids[-1] + 1) if ids[-1] - ids[0] + 1 == len(ids) else ids
+        for i in np.flatnonzero(scalars):
+            values = windows[i, starts]
+            if not 28 <= i < 42:
+                values = values - x[i, starts, None]
+            columns[i].extend(np.ascontiguousarray(values).data.cast("B"))
+        for first, (anchors, targets) in rotations.items():
+            target = np.lib.stride_tricks.sliding_window_view(targets, block, axis=1)[:, starts]
+            for j, values in enumerate(relative_rotation(anchors[:, starts, None], target)):
+                columns[first + j].extend(np.ascontiguousarray(values).data.cast("B"))
 
 
 def any_in_window(bad, size):
     prefix = np.concatenate(([0], np.cumsum(bad)))
     return prefix[size:] != prefix[:-size]
+
+
+class BinnedColumn:
+    """Exact float32 order statistics using two 16-bit radix passes.
+
+    Only one batch per column can be in flight. Serializing updates within
+    a column keeps the reduction order independent of the thread count.
+    """
+
+    BATCH_BYTES = 512 * 1024
+    BINS = 1 << 16
+
+    def __init__(self, pool):
+        self.pool = pool
+        self.pending = None
+        self.batch = bytearray()
+        self.size = 0
+        self.total = self.squared = 0.0
+        self.minimum, self.maximum = float("inf"), -float("inf")
+        self.coarse = np.zeros(self.BINS, dtype=np.int64)
+        self.fine = {}
+
+    def __len__(self):
+        return self.size
+
+    def extend(self, data):
+        for start in range(0, len(data), self.BATCH_BYTES):
+            chunk = data[start : start + self.BATCH_BYTES]
+            self.size += len(chunk)
+            self.batch.extend(chunk)
+            if len(self.batch) >= self.BATCH_BYTES:
+                self._wait()
+                self.pending = self.pool.submit(self._update, self.batch)
+                self.batch = bytearray()
+
+    def _wait(self):
+        if self.pending is not None:
+            self.pending.result()
+            self.pending = None
+
+    def _flush(self):
+        self._wait()
+        if self.batch:
+            self._update(self.batch)
+            self.batch = bytearray()
+
+    def _update(self, data):
+        x = np.frombuffer(data, dtype=np.float32)
+        # Flip the sign bit for positives, invert all bits for negatives.
+        # Unsigned ordering of the resulting keys is numerical float ordering.
+        bits = x.view(np.uint32)
+        keys = bits ^ ((x.view(np.int32) >> 31).view(np.uint32) | np.uint32(0x80000000))
+        high = keys >> 16
+        if self.coarse is not None:
+            lo, hi = float(x.min()), float(x.max())
+            if not np.isfinite([lo, hi]).all():
+                raise ValueError("Non-finite encoded samples")
+            self.minimum = min(self.minimum, lo)
+            self.maximum = max(self.maximum, hi)
+            self.total += float(x.sum(dtype=np.float64))
+            self.coarse += np.bincount(high, minlength=self.BINS)
+        else:
+            self.squared += float(np.square(x.astype(np.float64) - self.mean).sum())
+            for prefix, counts in self.fine.items():
+                low = keys[high == prefix] & 0xffff
+                if low.size:
+                    counts += np.bincount(low, minlength=self.BINS)
+
+    def begin_second_pass(self):
+        self._flush()
+        self.count = self.size // 4
+        self.size = 0
+        if self.count:
+            self.mean = self.total / self.count
+            positions = (self.count - 1) * np.array([0.01, 0.99])
+            self.weights = positions - np.floor(positions)
+            ranks = np.stack([np.floor(positions), np.ceil(positions)], axis=1).astype(np.int64)
+            ends = self.coarse.cumsum()
+            self.targets = []
+            self.expected = {}
+            for rank in ranks.flat:
+                prefix = int(ends.searchsorted(rank, side="right"))
+                before = ends[prefix - 1] if prefix else 0
+                self.targets.append((prefix, rank - before))
+                self.expected[prefix] = self.coarse[prefix]
+            self.fine = {p: np.zeros(self.BINS, dtype=np.int64) for p in self.expected}
+        self.coarse = None
+
+    def statistics(self):
+        self._flush()
+        if self.size != self.count * 4:
+            raise ValueError("Sample counts changed between statistics passes")
+        ends = {p: counts.cumsum() for p, counts in self.fine.items()}
+        if any(c[-1] != self.expected[p] for p, c in ends.items()):
+            raise ValueError("Quantile bucket counts changed between statistics passes")
+        bits = []
+        for prefix, rank in self.targets:
+            key = (prefix << 16) | int(ends[prefix].searchsorted(rank, side="right"))
+            bits.append(key ^ (0x80000000 if key >= 0x80000000 else 0xffffffff))
+        pairs = np.array(bits, dtype=np.uint32).view(np.float32).reshape(2, 2)
+        # Retain NumPy's float32 subtraction and float64 linear interpolation.
+        q01, q99 = (float(np.quantile(pair, [w], method="linear")[0])
+                    for pair, w in zip(pairs, self.weights, strict=True))
+        return self.count, self.minimum, self.maximum, self.mean, float(np.sqrt(self.squared / self.count)), q01, q99
+
+
+class DiskColumn:
+    """Append sequentially, then map only while computing this channel's exact statistics."""
+
+    def __init__(self, stack, directory):
+        self.file = stack.enter_context(tempfile.TemporaryFile(dir=directory))
+
+    def extend(self, data):
+        self.file.write(data)
+
+    def __len__(self):
+        return self.file.tell()
+
+    def buffer(self):
+        self.file.flush()
+        return np.memmap(self.file, dtype=np.float32, mode="r+")
 
 
 def append_rows(columns, x, mask):
@@ -115,10 +272,11 @@ def matrix(col):
     return flat.to_numpy(zero_copy_only=False).reshape(len(array), 55)
 
 
-def collect(root, paths, block, index, selection):
+def collect(root, paths, block, index, selection, column_factory=bytearray, *, samples=None, phase="collecting"):
     import pyarrow.parquet as pq
 
-    samples = {name: [bytearray() for _ in range(55)] for name in ("state", "action")}
+    if samples is None:
+        samples = {name: [column_factory() for _ in range(55)] for name in ("state", "action")}
     mask_counts = Counter()
     info = json.loads((root / "meta/info.json").read_text())
     windows = {}
@@ -133,7 +291,9 @@ def collect(root, paths, block, index, selection):
                     windows[ep] = row["window"]
     seen = set()
     selected_frames = frames = available = invalid = used = 0
-    for path in paths:
+    start_time = last = time.monotonic()
+    print(f"{root} {phase} files={len(paths)} frames={info['total_frames']}", flush=True)
+    for file_no, path in enumerate(paths, 1):
         with pq.ParquetFile(path) as f:
             table = f.read(columns=COLUMNS, use_threads=False)
         episodes = table["episode_index"].to_numpy()
@@ -184,11 +344,18 @@ def collect(root, paths, block, index, selection):
                     continue
                 mask_counts[tuple(s.tolist()), tuple(a.tolist())] += len(chosen)
                 used += len(chosen)
-                for offset in range(0, len(chosen), 2048):
-                    ids = chosen[offset : offset + 2048]
-                    targets = y[ids[:, None] + np.arange(block)]
-                    append_rows(samples["state"], x[ids], s)
-                    append_rows(samples["action"], encode(x[ids], targets, a), a)
+                append_rows(samples["state"], x[chosen], s)
+                append_actions(samples["action"], x, y, a, chosen, block)
+        now = time.monotonic()
+        if now - last >= 30 or file_no == len(paths):
+            size = sum(len(c) for cols in samples.values() for c in cols)
+            print(
+                f"{root} {phase} files={file_no}/{len(paths)} frames={frames}/{info['total_frames']} "
+                f"({frames / max(1, info['total_frames']):.2%}) blocks={used} "
+                f"processed={size / 2**30:.2f} GiB elapsed={now - start_time:.0f}s",
+                flush=True,
+            )
+            last = now
     if frames != info["total_frames"] or len(seen) != info["total_episodes"]:
         raise ValueError(f"Incomplete root {root}: {frames} frames, {len(seen)} episodes")
     if selection is not None and selection - seen:
@@ -209,18 +376,27 @@ def collect(root, paths, block, index, selection):
 
 
 def summarize(column, i):
-    if not column:
+    if not len(column):
         return [0, False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    if isinstance(column, BinnedColumn):
+        count, minimum, maximum, mean, std, q01, q99 = column.statistics()
+    else:
+        count, minimum, maximum, mean, std, q01, q99 = buffer_statistics(column)
+    low, high = (-1.0, 1.0) if any(g.start <= i < g.stop for g in ROTATIONS) else (q01, q99)
+    return [count, True, minimum, maximum, mean, std, q01, q99, low, high]
+
+
+def buffer_statistics(column):
     # Partition the original float32 buffer in place after computing the moments.
-    x = np.frombuffer(column, dtype=np.float32)
+    buffer = column.buffer() if isinstance(column, DiskColumn) else column
+    x = np.frombuffer(buffer, dtype=np.float32)
     # np.std can create a float64 copy of a multi-billion-row channel.
     mean = float(x.mean(dtype=np.float64))
     squared = sum(np.square(x[j : j + 2**20].astype(np.float64) - mean).sum() for j in range(0, len(x), 2**20))
     std = float(np.sqrt(squared / len(x)))
     minimum, maximum = float(x.min()), float(x.max())
     q01, q99 = map(float, np.quantile(x, [0.01, 0.99], overwrite_input=True, method="linear"))
-    low, high = (-1.0, 1.0) if any(g.start <= i < g.stop for g in ROTATIONS) else (q01, q99)
-    return [len(x), True, minimum, maximum, mean, std, q01, q99, low, high]
+    return len(x), minimum, maximum, mean, std, q01, q99
 
 
 def save_json(path, data):
@@ -311,7 +487,38 @@ def process(job):
         ):
             return previous["blocks"], f"reused {output}"
 
-    samples, sources, row = collect(root, paths, args.block, index, selection)
+    with ExitStack() as stack:
+        if args.in_memory or args.scratch_dir:
+            factory = bytearray if args.in_memory else lambda: DiskColumn(stack, args.scratch_dir)
+            samples, sources, row = collect(root, paths, args.block, index, selection, factory)
+        else:
+            with ThreadPoolExecutor(max_workers=args.quantile_workers) as pool:
+                samples, sources, row = collect(
+                    root, paths, args.block, index, selection, lambda: BinnedColumn(pool), phase="pass=1/2 coarse"
+                )
+                for columns in samples.values():
+                    for column in columns:
+                        column.begin_second_pass()
+                _, groups, second = collect(
+                    root, paths, args.block, index, selection, samples=samples, phase="pass=2/2 fine"
+                )
+            if (
+                groups != sources or row != second
+                or signature != input_signature(root, paths, selection, args.block, index)
+            ):
+                raise ValueError(f"Inputs changed between statistics passes for {root}")
+        result = compute_statistics(samples, sources, row, args, signature, manifests)
+    validate_sources(result)
+    # Keep the previous complete JSON intact if the run is interrupted.
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        staging = Path(temp) / output.name
+        save_json(staging, result)
+        staging.replace(output)
+    return row["blocks"], f"{row} -> {output}"
+
+
+def compute_statistics(samples, sources, row, args, signature, manifests):
+    root = row["root"]
     result = {
         "provenance": dict(
             kind="fitted",
@@ -322,7 +529,7 @@ def process(job):
             geometry={"actions_per_block": args.block},
             method=args.mode,
             start_stride=1,
-            episode_window_index=index,
+            episode_window_index=args.episode_window_index,
             input_signature=signature,
             discovered_roots=1,
             manifests=manifests,
@@ -334,10 +541,21 @@ def process(job):
     keys = ["valid_counts", "valid", "min", "max", "mean", "std", "q01", "q99", "low", "high"]
     with ThreadPoolExecutor(max_workers=args.quantile_workers) as pool:
         for name, count in [("state", row["blocks"]), ("action", row["blocks"] * args.block)]:
-            rows = pool.map(summarize, samples.pop(name), range(55))
+            rows = [summarize(b"", i) for i in range(55)]
+            jobs = {
+                pool.submit(summarize, column, i): i
+                for i, column in enumerate(samples.pop(name)) if len(column)
+            }
+            start = last = time.monotonic()
+            print(f"{root} quantiles {name} channels=0/{len(jobs)}", flush=True)
+            for done, future in enumerate(as_completed(jobs), 1):
+                rows[jobs[future]] = future.result()
+                now = time.monotonic()
+                if now - last >= 30 or done == len(jobs):
+                    print(f"{root} quantiles {name} channels={done}/{len(jobs)} elapsed={now - start:.0f}s", flush=True)
+                    last = now
             result[name] = dict(zip(keys, map(list, zip(*rows, strict=True)), strict=True), count=[count])
-    save_json(output, result)
-    return row["blocks"], f"{row} -> {output}"
+    return result
 
 
 def main():
@@ -355,7 +573,12 @@ def main():
         "--quantile-workers", type=int, help="Threads per root for channel statistics (default: up to 4)"
     )
     parser.add_argument("--episode-window-index", help="Require this root-relative JSONL and all episode IDs")
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--in-memory", action="store_true", help="Single scan with all samples in RAM")
+    storage.add_argument("--scratch-dir", type=Path, help="Single scan with samples in temporary files here")
     args = parser.parse_args()
+    if args.scratch_dir is not None and not args.scratch_dir.is_dir():
+        parser.error("--scratch-dir must be an existing directory")
     if min(args.workers, args.block) < 1 or (args.quantile_workers is not None and args.quantile_workers < 1):
         parser.error("workers, quantile-workers and block must be positive")
     selections = {}

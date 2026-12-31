@@ -58,6 +58,8 @@ G1 120s 和 OmniPicker 共用上游的 `AgiBotG1` 目录，各自通过 `metadat
 
 统计阶段的并发方式因脚本而异。AgiBot 每个任务单独调用统计脚本，固定传入 `--workers 1`，不同任务可以同时计算统计量。YAM、G1 120s 和 OmniPicker 将转换时的 `--workers` 值传给公共统计脚本。Galaxea R1 Pro 的全局统计函数不接收该参数。
 
+公共统计脚本的命令行默认分两遍扫描 Parquet，使用精确分桶计算分位数，无需暂存全部动作窗口。直接调用 `common/compute_action_stats.py` 时，可选 `--in-memory` 或 `--scratch-dir DIR` 切换为单遍扫描，分别在内存或临时文件中保存全部样本。YAM 转换完成后可用 `python yam/tools/convert.py --out "$OUT" --stats-only` [单独重跑统计](yam/README.md#统计进度与中断恢复)。
+
 ### 从仓库根目录启动
 
 在已安装对应依赖的环境中，按实际路径修改环境变量，再选择需要的命令执行。五个数据集共用仓库内的 [动作统计脚本](common/compute_action_stats.py)，依赖 NumPy 和 PyArrow。转换无需检出 Causal-WAM-Veomni。前四个转换命令可用 `--stats-script` 指定其他版本。

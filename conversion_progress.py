@@ -61,6 +61,13 @@ class Progress:
                 self.phase = phase
             elapsed = monotonic() - self.start
             ep, fr, tasks, failed, reused, reused_frames, stats = self.counts.snapshot()
+            if self.phase == "statistics":
+                print(
+                    f"[{strftime('%Y-%m-%d %H:%M:%S')}] {self.name} statistics "
+                    f"conversion_done elapsed={duration(elapsed)} conversion_eta=-- failed={failed}",
+                    flush=True,
+                )
+                return
             speed = eta = "--"
             if self.phase == "converting":
                 if elapsed and ep > reused:
