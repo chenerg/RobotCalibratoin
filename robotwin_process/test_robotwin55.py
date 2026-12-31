@@ -101,10 +101,11 @@ class Export30(unittest.TestCase):
         self.assertEqual(self.run_cli(), 0)
         info = json.loads((self.dest/'meta/info.json').read_text())
         self.assertEqual((info['fps'], info['total_frames'], info['total_videos']), (30,80,4))
-        self.assertEqual({k for k,v in info['features'].items() if v['dtype']=='video'}, set(self.rgb))
-        self.assertEqual({p.name for p in (self.dest/'videos').iterdir()}, set(self.rgb))
+        outputs = ('observation.images.head', 'observation.images.left_wrist', 'observation.images.right_wrist')
+        self.assertEqual({k for k,v in info['features'].items() if v['dtype']=='video'}, set(outputs))
+        self.assertEqual({p.name for p in (self.dest/'videos').iterdir()}, set(outputs))
         stats = json.loads((self.dest/'meta/stats.json').read_text())
-        self.assertEqual({k for k in stats if k.startswith('observation.images.')}, set(self.rgb))
+        self.assertEqual({k for k in stats if k.startswith('observation.images.')}, set(outputs))
         table = rt.read(self.dest,'data',None)
         self.assertFalse(any('eef' in name for name in table.column_names))
         np.testing.assert_allclose(table['timestamp'].to_numpy(), np.arange(80)%40/30)
@@ -125,18 +126,22 @@ class Export30(unittest.TestCase):
             self.assertAlmostEqual(stats['action']['q99'][slot], np.quantile(np.array(delta,dtype=float),.99))
         ep = rt.read(self.dest,'meta/episodes',None).to_pylist()[1]
         self.assertFalse(any('.depth_' in k or '.flow3d_' in k for k in ep))
-        for i,key in enumerate(self.rgb):
+        self.assertFalse(any('observation.images.cam_' in k for k in ep))
+        for i,key in enumerate(outputs):
+            rel = info['video_path'].format(video_key=key, chunk_index=ep[f'videos/{key}/chunk_index'],
+                                            file_index=ep[f'videos/{key}/file_index'])
+            self.assertTrue((self.dest/rel).is_file())
             self.assertEqual(ep[f'stats/{key}/count'], [40])
             self.assertEqual(ep[f'videos/{key}/from_timestamp'],0 if i%2 else 40/30)
             self.assertEqual(info['features'][key]['info']['video.fps'],30)
         self.assertEqual(info['custom']['color_correction'], 'swap_red_blue')
         image_stats = json.loads((self.dest/'meta/stats.json').read_text())
-        for key in self.rgb:
+        for source, key in zip(self.rgb, outputs):
             header = info['features'][key]['info']
             self.assertEqual((header['video.codec'],header['video.pix_fmt']), ('h264','yuv420p'))
             frames = []
             for path in sorted((self.dest/'videos'/key).glob('*/*.mp4')):
-                with av.open(str(self.src/path.relative_to(self.dest))) as before, av.open(str(path)) as after:
+                with av.open(str(self.src/'videos'/source/path.relative_to(self.dest/'videos'/key))) as before, av.open(str(path)) as after:
                     self.assertEqual(after.streams.video[0].average_rate, 30)
                     pairs = zip(before.decode(video=0), after.decode(video=0), strict=True)
                     for i,(a,b) in enumerate(pairs):
@@ -157,6 +162,16 @@ class Export30(unittest.TestCase):
         self.ignored[0].write_bytes(b'changes to ignored videos must not break resume')
         with patch.object(rt,'encode_rgb',side_effect=AssertionError('repeat encode')):
             self.assertEqual(self.run_cli('--pose','none'),0)
+
+        next((self.dest/'videos'/outputs[0]).glob('*/*.mp4')).unlink()
+        self.assertEqual(self.run_cli(), 1)
+
+    def test_reject_old_camera_names(self):
+        self.output.mkdir()
+        (self.output/'.robotwin55-30hz-rgb-swap-rb').write_text(str(self.src.parent))
+        with self.assertRaises(SystemExit):
+            self.run_cli()
+        self.assertFalse((self.output/'train.json').exists())
 
     def test_reject_uncorrected_export_root(self):
         self.output.mkdir()

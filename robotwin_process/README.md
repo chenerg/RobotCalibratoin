@@ -6,6 +6,16 @@
 
 只处理 `observation.images.cam_high`、`observation.images.cam_left_wrist` 和 `observation.images.cam_right_wrist`。转换器忽略 Depth、Flow3D 和 `images/` 下的中间图像，输出的视频索引、特征和统计仅包含三路 RGB。
 
+完整转换时自动重命名三路相机，源目录保持不变。输出的 `videos/` 目录、`meta/info.json`、`meta/stats.json` 和每个 episode 的 `videos/`、`stats/` 列使用同一套新名称。
+
+| 输入 | 输出 |
+|---|---|
+| `observation.images.cam_high` | `observation.images.head` |
+| `observation.images.cam_left_wrist` | `observation.images.left_wrist` |
+| `observation.images.cam_right_wrist` | `observation.images.right_wrist` |
+
+旧版导出目录不能用于新版断点续跑，重新转换请指定新的 `--out`。已有数据若手动改过视频目录名，仍可用 `python rename_cameras.py "$OUT"` 预览元数据变更，确认后加 `--apply` 写入。
+
 ## 运行
 
 使用 Python 3.10 或更新版本，支持 PyAV 14.2.0，PyAV 需提供 `libx264` 编码器。旧环境更新后也请运行依赖安装命令，以安装新增的 `tqdm`。在仓库根目录执行以下命令，将 `ROOT` 和 `OUT` 改为数据机上的实际路径。
@@ -82,9 +92,9 @@ robotwin_rgb_corrected_30fps_55d/
       subtasks.parquet
       stats.json
       causal_action_stats.json
-    videos/observation.images.cam_high/chunk-000/file-000.mp4
-    videos/observation.images.cam_left_wrist/chunk-000/file-000.mp4
-    videos/observation.images.cam_right_wrist/chunk-000/file-000.mp4
+    videos/observation.images.head/chunk-000/file-000.mp4
+    videos/observation.images.left_wrist/chunk-000/file-000.mp4
+    videos/observation.images.right_wrist/chunk-000/file-000.mp4
 ```
 
 - 每个任务通过校验后才写入最终目录。检查 `summary.json` 的 `tasks` 和 `failures`。任一任务失败时，进程以非零状态退出。
@@ -112,18 +122,3 @@ robotwin_rgb_corrected_30fps_55d/
 ## 离线测试
 
 在本目录运行 `python -B -m unittest -v test_robotwin55`。测试使用带 `libsvtav1` 编码器的 FFmpeg 生成视频，覆盖三路 RGB 红蓝互换、逐通道颜色统计、跨分片索引、掩码、训练统计、多进程转换、失败隔离、切换进程数续跑和异常时间偏移。正式转换只需安装 [requirements.txt](requirements.txt) 中的 Python 依赖。
-
-## 检查 VeOmni 相对动作所需的状态通道
-
-在仓库根目录执行。脚本只读 Parquet，依赖 numpy、pyarrow。默认检查 `robotwin_processed_eef/v0` 中 place_a2b_left 的 episode 30 和 place_burger_fries 的 episode 434，并打印指定帧与异常样例的原始 EEF。
-
-```bash
-python robotwin_process/check_anchor_masks.py
-ROOT=/efs-mi-east4-hpc/EmbodiedDatasets/robotwin_processed_eef/v0
-python robotwin_process/check_anchor_masks.py --root "$ROOT/RoboTwin__place_a2b_left/randomized" --sample 30 124
-python robotwin_process/check_anchor_masks.py --root "$ROOT" --all --limit 3
-```
-
-`--sample` 检查指定 episode 全部帧，`--all` 流式扫描根目录或两级以内各数据集的全部帧，包含未参与训练的帧。`--limit` 仅限制每个数据集打印的异常样例数。默认读取同帧的 `mask_state` 和 `mask_action`。训练使用通道映射时，通过 `--mappings 文件.json` 传入含 `state_mapping` 或 `action_mapping` 的 JSON 对象，每个映射是 55 个源下标，-1 表示禁用。
-
-`missing` 列出动作有效但状态缺失的相对通道，下标从 0 开始。夹爪与手指 [28:42] 是绝对动作。脚本也检查空掩码、非二值、保留位和不完整四元数。单个 episode 内掩码变化仅告警，是否影响训练取决于窗口边界。此检查不重放训练采样窗口，不验证位姿数值。退出码 0 表示没有逐帧错误，1 表示有异常帧，2 表示检查未完成。

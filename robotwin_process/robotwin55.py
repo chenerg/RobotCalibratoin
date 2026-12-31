@@ -25,8 +25,10 @@ from tqdm import tqdm
 
 if __package__:
     from .aloha_fk import fk
+    from .rename_cameras import CAMERA_KEYS
 else:
     from aloha_fk import fk
+    from rename_cameras import CAMERA_KEYS
 
 NAMES = [side + '_' + name for side in ('left', 'right') for name in
          ('waist', 'shoulder', 'elbow', 'forearm_roll', 'wrist_angle', 'wrist_rotate', 'gripper')]
@@ -127,9 +129,9 @@ FPS = 30
 SOURCE_FPS = 50
 BLOCK = 32
 SLOTS = np.r_[0:6, 28, 7:13, 29]
-VIEWS = ('observation.images.cam_high', 'observation.images.cam_left_wrist',
-         'observation.images.cam_right_wrist')
-EXPORT_VERSION = 3
+VIEWS = tuple(CAMERA_KEYS)
+OUTPUT_VIEWS = tuple(CAMERA_KEYS.values())
+EXPORT_VERSION = 4
 WORKER_THREADS = 0  # Keep the codec defaults for a serial run.
 DATA_PATH = 'data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet'
 VIDEO_PATH = 'videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4'
@@ -211,17 +213,18 @@ def rgb_stats(hist, frames):
 
 
 def convert_videos(root, dest, plan, rows, stats):
-    totals = {key: np.zeros((3,256), dtype=np.int64) for key in VIEWS}
+    totals = {key: np.zeros((3,256), dtype=np.int64) for key in OUTPUT_VIEWS}
     errors = []
-    for number, (rel, key, spans, shape) in enumerate(plan, 1):
+    for number, (rel, output_rel, key, spans, shape) in enumerate(plan, 1):
         if WORKER_THREADS:  # Redirected to this process's log by init_worker.
             print(f'{root.name} [{number}/{len(plan)}] {rel}', file=sys.stderr, flush=True)
         count = spans[-1][1]
-        samples = encode_rgb(root/rel, dest/rel, count, shape)
+        output = dest/output_rel
+        samples = encode_rgb(root/rel, output, count, shape)
         # Compute statistics on decoded output, including the effects of chroma subsampling.
         hist = np.zeros_like(totals[key])
         section = 0
-        for i, rgb in enumerate(checked_frames(dest/rel, FPS, count, shape)):
+        for i, rgb in enumerate(checked_frames(output, FPS, count, shape)):
             if i in samples:
                 ref = samples[i].astype(np.int16)
                 corrected = np.abs(rgb - ref).mean()
@@ -239,7 +242,7 @@ def convert_videos(root, dest, plan, rows, stats):
                 section += 1
         require(section == len(spans), f'{rel}: incomplete episode spans')
     frames = sum(row['length'] for row in rows)
-    for key in VIEWS:
+    for key in OUTPUT_VIEWS:
         stats[key] = rgb_stats(totals[key], frames)
     return dict(samples=len(errors), mean_mae=float(np.mean(errors)), max_mae=max(errors))
 
@@ -253,7 +256,7 @@ def video_plan(root, info, episodes):
         require(feature['dtype'] == 'video' and header['video.fps'] == SOURCE_FPS
                 and not header.get('has_audio'), f'Unexpected source stream: {key}')
         shape = [header['video.height'], header['video.width'], header['video.channels']]
-        features[key] = dict(dtype='video', shape=shape, names=['height', 'width', 'rgb'],
+        features[CAMERA_KEYS[key]] = dict(dtype='video', shape=shape, names=['height', 'width', 'rgb'],
                              info={**header, 'video.fps': float(FPS), 'video.codec': 'h264',
                                    'video.pix_fmt': 'yuv420p'})
         prefix = f'videos/{key}/'
@@ -276,8 +279,10 @@ def video_plan(root, info, episodes):
         for lo, hi, _ in spans:
             require(lo == last and hi > lo, f'{rel}: gap/overlap near frame {lo}')
             last = hi
-        key = rel.split('/')[1]
-        plan.append((rel, key, spans, tuple(features[key]['shape'][:2])))
+        folder, source_key, chunk, filename = Path(rel).parts
+        key = CAMERA_KEYS[source_key]
+        output_rel = Path(folder, key, chunk, filename)
+        plan.append((rel, output_rel, key, spans, tuple(features[key]['shape'][:2])))
     return features, plan
 
 
@@ -416,7 +421,7 @@ def export_tables(root, dest, final, info, data, s, a, starts):
             for key in VIEWS:
                 prefix = f'videos/{key}/'
                 for k in ('chunk_index', 'file_index', 'from_timestamp', 'to_timestamp'):
-                    row[prefix+k] = ep[prefix+k]
+                    row[f'videos/{CAMERA_KEYS[key]}/{k}'] = ep[prefix+k]
             for name, x in arrays.items():
                 for metric, value in basic_stats(x[lo:hi]).items():
                     row[f'stats/{name}/{metric}'] = value
@@ -497,9 +502,9 @@ def check_tables(dest, data, s, a):
     require(cursor == len(data), 'Unaccounted rows')
 
 
-def file_stamp(root):
+def file_stamp(root, views=VIEWS):
     records = []
-    for folder in ('data', 'meta', *(f'videos/{key}' for key in VIEWS)):
+    for folder in ('data', 'meta', *(f'videos/{key}' for key in views)):
         for p in sorted((root/folder).rglob('*')):
             if p.is_file():
                 st = p.stat()
@@ -514,7 +519,7 @@ def export_task(root, output):
     if final.exists():
         report = json.loads((final/'conversion.json').read_text())
         require(report['source'] == str(root) and report['input_stamp'] == source_stamp
-                and report['output_stamp'] == file_stamp(final) and report['version'] == EXPORT_VERSION,
+                and report['output_stamp'] == file_stamp(final, OUTPUT_VIEWS) and report['version'] == EXPORT_VERSION,
                 f'{final}: inputs or output changed, select a fresh output directory')
         return dict(report, _resumed=True)
     info, data, s, a, starts, report = load_task(root)
@@ -524,7 +529,7 @@ def export_task(root, output):
         videos, train, color_check = export_tables(root, dest, final, info, data, s, a, starts)
         check_tables(dest, data, s, a)
         require(file_stamp(root) == source_stamp, f'{root} changed during conversion')
-        report.update(source=str(root), input_stamp=source_stamp, output_stamp=file_stamp(dest), version=EXPORT_VERSION,
+        report.update(source=str(root), input_stamp=source_stamp, output_stamp=file_stamp(dest, OUTPUT_VIEWS), version=EXPORT_VERSION,
                       lerobot_path=str(final), train=train, pose='none', fps=FPS, original_fps=SOURCE_FPS,
                       videos=videos, duration_per_view_s=len(data)/FPS,
                       color_correction='swap_red_blue', rgb_check=color_check)
@@ -618,7 +623,9 @@ def main():
         args.out = args.out.resolve()
         if any(args.out == p or p in args.out.parents or args.out in p.parents for p in tasks):
             ap.error('Keep output separate from input tasks.')
-        marker = args.out/'.robotwin55-30hz-rgb-swap-rb'
+        marker = args.out/'.robotwin55-30hz-rgb-swap-rb-head'
+        if full and (args.out/'.robotwin55-30hz-rgb-swap-rb').exists():
+            ap.error('This export uses legacy camera names. Choose a new --out for renamed cameras.')
         if full and (args.out/'.robotwin55-30hz-rgb').exists():
             ap.error('This output predates color correction. Use a new --out for corrected RGB videos.')
         if args.out.exists() and (not full or (any(args.out.iterdir()) and not marker.is_file())):

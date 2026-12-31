@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 
 CAMERAS = {"cam_high": "head", "cam_left_wrist": "left_wrist", "cam_right_wrist": "right_wrist"}
 PREFIX = "observation.images."
+CAMERA_KEYS = {PREFIX + old: PREFIX + new for old, new in CAMERAS.items()}
 
 
 def renamed(keys, mapping):
@@ -22,7 +23,7 @@ def migrate(root, apply=False):
     meta = root / "meta"
     info = json.loads((meta / "info.json").read_text())
     stats = json.loads((meta / "stats.json").read_text())
-    mapping = {PREFIX + old: PREFIX + new for old, new in CAMERAS.items()}
+    mapping = CAMERA_KEYS
     for target in mapping.values():
         folder = root / "videos" / target
         if not folder.is_dir():
