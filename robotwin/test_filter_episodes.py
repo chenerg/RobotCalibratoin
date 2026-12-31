@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -5,7 +6,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from filter_episodes import (directional_turn, discover_datasets, episode_hits,
-                             flagged_transitions, has_full_turn, large_loop)
+                             flagged_transitions, has_full_turn, large_loop, scan)
 
 
 class DiscoveryTest(unittest.TestCase):
@@ -35,6 +36,62 @@ class DiscoveryTest(unittest.TestCase):
         self.dataset("custom/nested")
         self.assertEqual(discover_datasets(dataset), [dataset])
         self.assertEqual(discover_datasets(self.root), [dataset])
+
+
+class ScanTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "meta").mkdir()
+        info = dict(fps=30, total_episodes=2, total_frames=10, splits={"train": "0:2"})
+        (self.root / "meta/info.json").write_text(json.dumps(info))
+        self.write("meta/episodes", dict(episode_index=[0, 1], length=[5, 5]))
+        self.obs = np.zeros((10, 14))
+        self.obs[5:, 7] = np.radians([0, 95, 190, 285, 380])
+        self.state = np.zeros((10, 55))
+        self.mask = np.zeros_like(self.state)
+        self.mask[:, np.r_[0:6, 7:13, 28:30]] = 1
+
+    def write(self, folder, columns):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        chunk = self.root / folder / "chunk-000"
+        chunk.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.table(columns), chunk / "file-000.parquet")
+
+    def run_scan(self, **columns):
+        columns["observation.state"] = self.obs.tolist()
+        columns.update(episode_index=[0]*5 + [1]*5, frame_index=list(range(5))*2)
+        self.write("data", columns)
+        return scan(self.root, 5, 12)
+
+    def test_joint_only_layouts(self):
+        for columns in ({}, dict(state_unified=self.state.tolist()),
+                        dict(state_unified=self.state.tolist(), mask_state=self.mask.tolist())):
+            with self.subTest(fields=list(columns)):
+                kept, excluded = self.run_scan(**columns)
+                self.assertEqual(kept["episodes"], [0])
+                self.assertEqual([e["episode_index"] for e in excluded], [1])
+                self.assertEqual([h["rule"] for h in excluded[0]["hits"]], ["R1", "R2", "R3", "R4"])
+
+    def test_mixed_episodes_and_invalid_pose(self):
+        self.mask[:5, 14:28] = 1
+        with self.assertRaisesRegex(ValueError, "zero quaternion"):
+            self.run_scan(state_unified=self.state.tolist(), mask_state=self.mask.tolist())
+        self.state[:5, [20, 27]] = 1
+        self.state[1:5, 14] = .06
+        _, excluded = self.run_scan(state_unified=self.state.tolist(), mask_state=self.mask.tolist())
+        self.assertEqual([[h["rule"] for h in e["hits"]] for e in excluded], [["R1"], ["R1", "R2", "R3", "R4"]])
+        self.mask[0, 14] = 0
+        with self.assertRaisesRegex(ValueError, "mask"):
+            self.run_scan(state_unified=self.state.tolist(), mask_state=self.mask.tolist())
+
+    def test_invalid_joint_only_data(self):
+        self.obs[3, 0] = np.nan
+        with self.assertRaisesRegex(ValueError, "Non-finite joint"):
+            self.run_scan()
 
 
 class JointRangeTest(unittest.TestCase):
@@ -101,6 +158,23 @@ class MotionTest(unittest.TestCase):
         x = np.r_[np.zeros(10), np.linspace(0, -300, 121)]
         self.assertEqual(directional_turn(x),
                          dict(start=10, end=130, net_deg=-300, consistency=1))
+
+    def test_fk_base_link6(self):
+        obs = np.zeros((2, 14))
+        obs[1, 7] = np.pi / 2
+        hits = episode_hits(None, obs)
+        self.assertEqual([(h["arm"], h["rule"]) for h in hits], [("right", "R1"), ("right", "R2")])
+        # Link 6 is about 10.57 cm from the waist axis at zero angles.
+        self.assertAlmostEqual(hits[0]["distance_cm"], 14.95, delta=.01)
+        self.assertAlmostEqual(hits[1]["angle_deg"], 90)
+
+    def test_fk_loop_and_gripper(self):
+        obs = np.zeros((101, 14))
+        obs[:, 2] = np.pi / 2  # ~30 cm radius around the waist axis
+        obs[:, 0] = np.radians(np.linspace(0, 310, len(obs)))
+        self.assertEqual([h["rule"] for h in episode_hits(None, obs)], ["R4", "R5"])
+        obs[50:, 6] = 1
+        self.assertEqual([h["rule"] for h in episode_hits(None, obs)], ["R4"])
 
     def test_joint_selection_and_wrap(self):
         state = np.zeros((101, 30))

@@ -9,6 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from robotwin_process.aloha_fk import fk
+
 DEFAULT_ROOT = Path("/mnt/sfs_turbo/public/datasets/robotwin_processed")
 
 
@@ -153,8 +157,14 @@ def large_loop(pos, grip, base):
 
 def episode_hits(state, observations, cm=5., degrees=12.):
     """Report peak evidence per rule, arm and applicable joint."""
-    distance, rotation = transition_metrics(state)
     angles = joint_angles(observations)
+    if state is None:
+        state = np.empty((len(observations), 30))
+        state[:, :14] = observations
+        state[:, 14:21] = fk(observations[:, :6], 0, "base-link6")
+        state[:, 21:28] = fk(observations[:, 7:13], 1, "base-link6")
+        state[:, 28:30] = observations[:, [6, 13]]
+    distance, rotation = transition_metrics(state)
     if state.shape[1] < 30 or len(state) != len(angles) or not np.isfinite(state[:, 28:30]).all():
         raise ValueError("Missing gripper states or inconsistent frame counts")
     hits = []
@@ -194,14 +204,18 @@ def scan(dataset, cm, degrees):
     if not 0 <= start <= stop <= count:
         raise ValueError(f"{dataset}: invalid train split")
 
-    def read(folder, columns):
+    def read(folder, columns, optional=()):
         files = sorted((dataset / folder).glob("chunk-*/*.parquet"))
         if not files:
             raise FileNotFoundError(dataset / folder)
+        if optional:
+            names = pq.read_schema(files[0]).names
+            columns.extend(key for key in optional if key in names)
         return pq.read_table(files, columns=columns, use_threads=False)
 
     meta = read("meta/episodes", ["episode_index", "length"]).to_pylist()
-    data = read("data", ["episode_index", "frame_index", "state_unified", "observation.state"])
+    data = read("data", ["episode_index", "frame_index", "observation.state"],
+                optional=("state_unified", "mask_state"))
     if len(meta) != count or len(data) != info["total_frames"]:
         raise ValueError(f"{dataset}: metadata count mismatch")
     ids = data["episode_index"].to_numpy()
@@ -216,7 +230,17 @@ def scan(dataset, cm, degrees):
         return values
 
     # A Parquet file may contain several episodes. Slice only after joining shards.
-    values = matrix("state_unified")
+    values = matrix("state_unified") if "state_unified" in data.column_names else None
+    pose_mask = None
+    if values is not None and "mask_state" in data.column_names:
+        mask = matrix("mask_state")
+        if mask.shape != values.shape or mask.shape[1] < 28:
+            raise ValueError(f"{dataset}: invalid mask_state shape")
+        pose_mask = mask[:, 14:28]
+    elif values is not None and values.shape[1] >= 28 and not values[:, 14:28].any():
+        # Some older exports have zero padding without a validity mask.
+        values = None
+    joint_only = 0
     observations = matrix("observation.state")
     keep, excluded = [], []
     offset = 0
@@ -229,7 +253,15 @@ def scan(dataset, cm, degrees):
         offset += n
         if start <= i < stop:
             try:
-                hits = episode_hits(values[part], observations[part], cm, degrees)
+                state = values[part] if values is not None else None
+                if pose_mask is not None:
+                    if not pose_mask[part].any():
+                        state = None
+                    elif not np.all(pose_mask[part] == 1):
+                        raise ValueError("Incomplete or invalid end-effector mask")
+                if state is None:
+                    joint_only += 1
+                hits = episode_hits(state, observations[part], cm, degrees)
             except ValueError as exc:
                 raise ValueError(f"{dataset} episode {i}: {exc}") from exc
             if hits:
@@ -238,6 +270,8 @@ def scan(dataset, cm, degrees):
                 keep.append(i)
     if offset != len(data):
         raise ValueError(f"{dataset}: episode lengths do not cover all frames")
+    if joint_only:
+        print(f"{dataset}: {joint_only} joint-only episodes, computed base-link6 FK for R1/R2/R5", file=sys.stderr)
     return {"lerobot_path": str(dataset), "episodes": keep}, excluded
 
 

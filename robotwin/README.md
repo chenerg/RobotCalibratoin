@@ -9,11 +9,17 @@ python -B filter_episodes.py --root /mnt/sfs_turbo/public/datasets/robotwin_proc
 python -B -m unittest -v
 ```
 
-从本地通过 SSH 只读扫描 ascend-29 时，可直接把脚本传给远端解释器。以下命令将结果写入本地，扫描成功后才替换清单。
+从本地通过 SSH 只读扫描 ascend-29 时，将筛选脚本与共享 FK 模块一起传到远端临时目录。远端 Python 环境也需安装 requirements.txt 中的依赖。以下命令将结果写入本地，扫描成功后才替换清单。
 
 ```bash
-ssh -T ascend-29 'OPENBLAS_NUM_THREADS=1 /mnt/sfs_turbo/public/apps/miniforge3/envs/robot-qc/bin/python -Bu - --workers 4 --bundle' \
-    < filter_episodes.py > manifests.tmp && python -B -c '
+COPYFILE_DISABLE=1 tar -C .. -cf - robotwin/filter_episodes.py robotwin_process/aloha_fk.py | \
+ssh -T ascend-29 '
+    set -e
+    work=$(mktemp -d)
+    trap "rm -rf -- \"$work\"" EXIT
+    tar -xf - -C "$work"
+    OPENBLAS_NUM_THREADS=1 /mnt/sfs_turbo/public/apps/miniforge3/envs/robot-qc/bin/python -Bu "$work/robotwin/filter_episodes.py" --workers 4 --bundle
+' > manifests.tmp && python -B -c '
 import json
 from filter_episodes import write_manifests
 with open("manifests.tmp") as f:
@@ -36,9 +42,21 @@ root/
 
 每个数据集独立读取训练划分，输出保留其绝对路径和原 episode 编号。仅支持符合下述 RoboTwin 字段、关节顺序及采样率的 LeRobot 数据。没有元数据标记的目录会跳过，已识别的数据集缺少必要字段时会报错。
 
+## 只有关节数据时
+
+同一次扫描可以混合完整数据集和仅含关节数据的数据集。两者都需要 14 维 `observation.state`。以下情况按 episode 用 ALOHA-AgileX 正运动学（`base-link6`）补算双臂末端位姿，并在标准错误中报告路径和条数。
+
+- Parquet 中没有 `state_unified` 列。
+- 同一 episode 的 `mask_state[14:28]` 全为 0，例如 `robotwin_process` 默认导出的 55 维数据。
+- 没有 `mask_state`，且整个数据集的 `state_unified[14:28]` 全为 0。
+
+所有 episode 都执行 R1–R5。已有有效位姿时沿用原值。补算时用 `observation.state` 的第 6、13 列（从 0 起算）作为夹爪开度。计算结果仅用于筛选，不写回数据集。
+
+如果同一 episode 的末端掩码只有部分有效，或标为有效的位姿出现零四元数，脚本会报错。没有掩码时，单帧或个别 episode 缺失位姿也会报错。
+
 ## 筛选规则
 
-- 分别读取每个数据集 的 `meta/info.json`、`meta/episodes` 和 `data`。只取 `splits.train` 指定的左闭右开区间，要求采样率为 30 Hz。
+- 分别读取每个数据集的 `meta/info.json`、`meta/episodes` 和 `data`。只取 `splits.train` 指定的左闭右开区间，要求采样率为 30 Hz。
 - 用 `episode_index`、`frame_index` 和元数据长度检查边界。仅在同一 episode 内计算相邻帧变化。
 - `state_unified[14:21]` 为左臂，`[21:28]` 为右臂。前三维为米制位置，后四维为四元数。位移为欧氏距离乘 100，旋转为归一化四元数点积取绝对值后计算的最短旋转角。
 - **R1 / R2** 任一臂相邻帧的末端位移 > 5 cm 或旋转 > 12°，排除整条 episode。可用 `--cm` 和 `--degrees` 调整这两个阈值。
