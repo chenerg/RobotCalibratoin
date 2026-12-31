@@ -112,3 +112,18 @@ robotwin_rgb_corrected_30fps_55d/
 ## 离线测试
 
 在本目录运行 `python -B -m unittest -v test_robotwin55`。测试使用带 `libsvtav1` 编码器的 FFmpeg 生成视频，覆盖三路 RGB 红蓝互换、逐通道颜色统计、跨分片索引、掩码、训练统计、多进程转换、失败隔离、切换进程数续跑和异常时间偏移。正式转换只需安装 [requirements.txt](requirements.txt) 中的 Python 依赖。
+
+## 检查 VeOmni 相对动作所需的状态通道
+
+在仓库根目录执行。脚本只读 Parquet，依赖 numpy、pyarrow。默认检查 `robotwin_processed_eef/v0` 中 place_a2b_left 的 episode 30 和 place_burger_fries 的 episode 434，并打印指定帧与异常样例的原始 EEF。
+
+```bash
+python robotwin_process/check_anchor_masks.py
+ROOT=/efs-mi-east4-hpc/EmbodiedDatasets/robotwin_processed_eef/v0
+python robotwin_process/check_anchor_masks.py --root "$ROOT/RoboTwin__place_a2b_left/randomized" --sample 30 124
+python robotwin_process/check_anchor_masks.py --root "$ROOT" --all --limit 3
+```
+
+`--sample` 检查指定 episode 全部帧，`--all` 流式扫描根目录或两级以内各数据集的全部帧，包含未参与训练的帧。`--limit` 仅限制每个数据集打印的异常样例数。默认读取同帧的 `mask_state` 和 `mask_action`。训练使用通道映射时，通过 `--mappings 文件.json` 传入含 `state_mapping` 或 `action_mapping` 的 JSON 对象，每个映射是 55 个源下标，-1 表示禁用。
+
+`missing` 列出动作有效但状态缺失的相对通道，下标从 0 开始。夹爪与手指 [28:42] 是绝对动作。脚本也检查空掩码、非二值、保留位和不完整四元数。单个 episode 内掩码变化仅告警，是否影响训练取决于窗口边界。此检查不重放训练采样窗口，不验证位姿数值。退出码 0 表示没有逐帧错误，1 表示有异常帧，2 表示检查未完成。
