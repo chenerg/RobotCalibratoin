@@ -33,6 +33,20 @@ python3 download_projections.py --robot agibot  # AgiBot 任务抽样
 | [Galaxea R1 Pro](lingbot-gm-100-galaxear1pro/README.md) | `lingbot-gm-100-galaxear1pro` | [`tools/convert.py`](lingbot-gm-100-galaxear1pro/tools/convert.py) | 16,162 | 多线程，按任务 | 2 | 6 |
 | **合计** | | | **127,680** | | | |
 
+### 原始数据地址与转换输入
+
+下方启动命令中的 `--source` 指定已标准化的 `standard_v3` 输入目录，`--out` 指定转换结果目录。如果服务器挂载位置不同，请修改对应的 `--source` 路径。
+
+| 数据集 | 发布方原始数据 | 默认输入目录（`--source`） |
+| --- | --- | --- |
+| AgiBot | [agibot-world/AgiBotWorld-Beta](https://huggingface.co/datasets/agibot-world/AgiBotWorld-Beta) | `/mnt/sfs/public/datasets/agibot/standard_v3` |
+| YAM | [allenai/MolmoAct2-BimanualYAM-Dataset](https://huggingface.co/datasets/allenai/MolmoAct2-BimanualYAM-Dataset) | `/mnt/sfs/public/datasets/yam/standard_v3/yam` |
+| LingBot G1 120s | [robbyant/gm100/AgiBotG1](https://huggingface.co/datasets/robbyant/gm100/tree/main/AgiBotG1) | `/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3` |
+| OmniPicker | [robbyant/gm100/AgiBotG1](https://huggingface.co/datasets/robbyant/gm100/tree/main/AgiBotG1) | `/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3` |
+| Galaxea R1 Pro | [robbyant/gm100/GalaxeaR1Pro](https://huggingface.co/datasets/robbyant/gm100/tree/main/GalaxeaR1Pro) | `/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3` |
+
+G1 120s 和 OmniPicker 共用上游的 `AgiBotG1` 目录，各自通过 `metadata/episodes.csv` 选择任务。AgiBot 还需要头部关节数据，缺少缓存时默认从 `obs:egodata/Agibot_Beta_Lerobot_Amap` 读取，可用 `--joint-source` 指定本地副本。
+
 ### 并行处理
 
 五个脚本默认都使用 2 个 worker。用 `--workers N` 设置转换阶段的并发上限，`--workers 1` 可串行处理。表中的建议值与下方启动命令一致，实际吞吐量取决于 CPU、内存和存储带宽。
@@ -51,11 +65,30 @@ export CAUSAL_WAM_ROOT=/path/to/Causal-WAM-Veomni
 export OPENBLAS_NUM_THREADS=1
 DATA=/mnt/sfs/chenzhi/data
 
-python -u agibot/tools/convert_task.py --all --workers 2 --out "$DATA/agibot/standard_v4"
-python -u yam/tools/convert.py --workers 4 --out "$DATA/yam/standard_v4"
-python -u lingbot-gm-100-agibotg1-120s/tools/convert.py --workers 2 --out "$DATA/lingbot-gm-100/agibotg1-120s/standard_v4"
-python -u lingbot-gm-100-agibotg1-omnipicker/tools/convert.py --workers 2 --out "$DATA/lingbot-gm-100/agibotg1-omnipicker/standard_v4"
-python -u lingbot-gm-100-galaxear1pro/tools/convert.py --workers 6 --out "$DATA/lingbot-gm-100/galaxear1pro/standard_v4"
+python -u agibot/tools/convert_task.py --all \
+    --source /mnt/sfs/public/datasets/agibot/standard_v3 \
+    --workers 2 \
+    --out "$DATA/agibot/standard_v4"
+
+python -u yam/tools/convert.py \
+    --source /mnt/sfs/public/datasets/yam/standard_v3/yam \
+    --workers 4 \
+    --out "$DATA/yam/standard_v4"
+
+python -u lingbot-gm-100-agibotg1-120s/tools/convert.py \
+    --source /mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3 \
+    --workers 2 \
+    --out "$DATA/lingbot-gm-100/agibotg1-120s/standard_v4"
+
+python -u lingbot-gm-100-agibotg1-omnipicker/tools/convert.py \
+    --source /mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3 \
+    --workers 2 \
+    --out "$DATA/lingbot-gm-100/agibotg1-omnipicker/standard_v4"
+
+python -u lingbot-gm-100-galaxear1pro/tools/convert.py \
+    --source /mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3 \
+    --workers 6 \
+    --out "$DATA/lingbot-gm-100/galaxear1pro/standard_v4"
 ```
 
 在对应命令末尾加 `--dry-run` 可先预检。AgiBot 支持在同配置输出目录断点续跑，其余四个入口要求输出目录尚不存在。AgiBot 缺少关节缓存时，需配置好 OBS 的 `rclone` 远端，或通过 `--joint-source` 指定本地关节数据。
