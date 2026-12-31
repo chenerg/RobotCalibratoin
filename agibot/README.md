@@ -2,7 +2,7 @@
 
 ## 定义与计算
 
-当前默认在 55 维 State 和 Action 中写入左右 TCP 与夹爪开度。坐标系是当帧头部相机光学系，OpenCV 右手约定，X 向右、Y 向下、Z 向前。位置单位为米，姿态是将工具坐标轴映射到头部光学系的 xyzw 单位四元数，逐帧保持符号连续。
+当前默认在 55 维 State 和 Action 中写入双臂关节角、左右 TCP 与夹爪开度。坐标系是当帧头部相机光学系，OpenCV 右手约定，X 向右、Y 向下、Z 向前。位置单位为米，姿态是将工具坐标轴映射到头部光学系的 xyzw 单位四元数，逐帧保持符号连续。
 
 **固定 TCP · 闭合指尖** 取高德 G1 两侧指垫刚好接触时两个最前端之间的中点。原点固定在夹爪基座局部 Z 轴正向 229.3802 mm 处，对应法兰局部 +Z 256.1802 mm。相对上一版闭合指垫中心，两个工具原点都沿局部 +Z 前移 20.1793 mm。夹爪开合不改变固定工具变换。
 
@@ -34,24 +34,25 @@ T_H_C 取唯一匹配片段的 local_pose_best.json 中 head.p、head.q（wxyz�
 
 [每个 Task 一个 LeRobot v3 数据集，每个 Episode 一个 Parquet。查看导出和 Causal-WAM 加载说明](LEROBOT.md)。下述 55 维样例是打包前的中间数据。
 
-[55 维样例](../../agibot_eef_55d_hold_valid_preview) 由 preview.py 从已对齐的 20 段缓存生成。每段单独存储 Parquet。info.json 记录布局和坐标约定，episodes.jsonl 记录原索引、逐段标定、指令来源和检查结果。保留帧号、时间戳、任务和片段索引。视频由 source_root / source_task / source_index.views[k].path 引用，帧号为 frame_offset + frame_index，不复制视频。
+[旧版 55 维样例（不含关节）](../../agibot_eef_55d_hold_valid_preview) 由 preview.py 从已对齐的 20 段缓存生成。每段单独存储 Parquet。info.json 记录布局和坐标约定，episodes.jsonl 记录原索引、逐段标定、指令来源和检查结果。保留帧号、时间戳、任务和片段索引。视频由 source_root / source_task / source_index.views[k].path 引用，帧号为 frame_offset + frame_index，不复制视频。
 
 state_unified、action_unified、mask_state、mask_action 均为 float32[55]。四列从零初始化，只填以下槽位。位姿顺序为 x, y, z, qx, qy, qz, qw。下标从 0 开始，右端不含。
 
 | 槽位 | State[t] | Action[t] |
 | --- | --- | --- |
-| [0:14] 和 [30:55] | 0，掩码 0 | 0，掩码 0 |
+| [0:14] 双臂关节角（左 7、右 7，rad） | 当帧实测 | 下一帧实测 |
 | [14:21] 左 TCP | 当帧光学系 C_t 下的 TCP | 下一帧 State 的左 TCP，参考系 C_(t+1) |
 | [21:28] 右 TCP | 当帧光学系 C_t 下的 TCP | 下一帧 State 的右 TCP，参考系 C_(t+1) |
 | [28:30] 左右开度 | 当帧实测 | 当帧指令 |
+| [30:55] 填充 | 0，掩码 0 | 0，掩码 0 |
 
 0 闭合，1 张开。优先直接读取 action_unified 的开度。样例缓存仅有 source.action_unified，按已核对的元数据用 1 减当帧闭合指令。指令掩码独立，开度为零且掩码为 1 表示有效闭合。
 
-每个 Episode 内连续的相邻帧均生成位姿目标。末帧的 Action[14:28] 复用同帧 State[14:28]，对应 mask_action[14:28] 全为 1，将保持当前位姿作为有效目标。末帧夹爪仍使用当帧控制指令及独立掩码。内部断点不跨越，位姿目标及其掩码置零。
+关节动作沿用 standard_v3 的 next_measured 定义，从下一帧 state_unified 取值。每个 Episode 内连续的相邻帧均生成关节和 TCP 目标。末帧的 Action[0:28] 复用同帧 State[0:28]，对应 mask_action[0:28] 全为 1，将保持当前关节角和位姿作为有效目标。末帧夹爪仍使用当帧控制指令及独立掩码。内部断点不跨越，关节和 TCP 目标及其掩码置零。
 
 valid_eef_actions 包含末帧保持动作，valid_eef_pairs 只统计整段内有真实下一帧的有效配对。window_eef_pairs 只统计训练窗口 [lo, hi) 内起点为 lo 至 hi-2 的有效配对。训练窗口仅限制采样，不修改逐帧掩码。全量处理前，需要将上游内部断点传给 pack 的 pair_ok，并核验各子段标定。预览未做全量几何验收。
 
-可用 --format tcp 生成旧版独立 TCP 列用于对照。默认 55 维输出不含原始关节向量和 source.* 向量。
+可用 --format tcp 生成旧版独立 TCP 列用于对照。默认 55 维输出不额外保存 source.* 向量。
 
 ## 质量控制与不合格处理
 

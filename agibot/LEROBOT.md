@@ -29,6 +29,8 @@ data/file_from_offset 始终为 0。dataset_from_index 和 dataset_to_index 是�
 
 ## 单任务、多任务和全量转换
 
+当前布局为 `agibot-joint-tcp-gripper-55d-v2`。旧版 55 维中间文件缺少关节数据，需重新生成。批量转换请使用新的输出目录，转换器会重新计算训练统计。
+
 在 agibot 目录中运行 [convert_task.py](tools/convert_task.py)。在新机器上先配置 [conversion.yaml](conversion.yaml)，或将 CAUSAL_WAM_ROOT 指向上述分支。Python 环境需要 NumPy、SciPy、PyArrow 和 PyYAML。OBS 的读取依赖已配置 obs 远端的 rclone。已有完整关节缓存或使用本地关节数据时无需 rclone。
 
 ```bash
@@ -63,9 +65,9 @@ PYTHONPATH="$WAM" python tools/test_lerobot_layout.py "$STATS"
 
 转换器只发布 train.json 作为训练清单。训练工程在数据源 roots 中引用该文件，自行配置 frame_anchor 和采样参数。保留默认的每块 32 步、视频步长 4、时域压缩 4。每个任务用该分支统计脚本从训练片段的有效窗口重新拟合归一化参数。ActionProcessor 在读取后按块首 State 计算相对动作，夹爪使用绝对开度。
 
-- 读取 state_unified / mask_state 和 action_unified / mask_action，target_offset 为 0。位姿目标已经对齐到下一帧，夹爪指令在当前帧。末帧保持 TCP，Mask 为 1。完整训练块仍需末端观测，保持动作不增加相邻帧对数。
+- 读取 state_unified / mask_state 和 action_unified / mask_action，target_offset 为 0。双臂关节角 [0:14]（左 7、右 7，rad）和 TCP [14:28] 均已对齐到下一帧，夹爪指令在当前帧。末帧保持关节角和 TCP，Mask 为 1。完整训练块仍需末端观测，保持动作不增加相邻帧对数。
 - 三路相机配置为 observation.images.head、observation.images.left_wrist、observation.images.right_wrist。分支的示例 YAML 使用其他腕相机名和动作来源，不能原样套用。
 - 继承原 QC 的 train、validation 分组。验证和复核条目保留在映射与质检记录中，不写入训练清单。样例 train_ready=false 代表尚未通过视觉验收。清单用于验证读取流程，不能据此认定标定已通过训练验收。
-- 该分支要求窗口内通道掩码恒定。来源编号或帧序异常的片段标为复核，内部断点只将跨段 EEF 目标与掩码置零，夹爪指令保留。上游 QC 判为不可训练且视频时钟异常的片段也仅复核。查看任务 episode-qc.jsonl 的 source_qc、review_reasons 和 breaks。训练请使用清单，避免直接扫描目录混入复核段。
+- 该分支要求窗口内通道掩码恒定。来源编号或帧序异常的片段标为复核，内部断点将跨段关节和 TCP 目标与掩码置零，夹爪指令保留。上游 QC 判为不可训练且视频时钟异常的片段也仅复核。查看任务 episode-qc.jsonl 的 source_qc、review_reasons 和 breaks。训练请使用清单，避免直接扫描目录混入复核段。
 - check_lerobot.py 验证 ActionFrameDataset 的首、中、尾帧窗口及中间三相机样本，也对 ActionDataset 做无视频抽查。仅用 UTF-8 字节作为测试分词回调，未运行模型或分布式训练。test_lerobot_layout.py 用临时合成数据检验同一任务两个非连续来源编号、共用视频和独立数值文件。
 - 本机缺少原始 MP4 挂载时可在导出时使用 --offline-cache 指向 standard_v3 回放缓存，仅支持每个任务一个片段。这个模式用临时清单计算统计，只使用任务文本，未读取完整源库子任务和 QC。仅复核的数据不进入 train.json。实际三视角验收使用挂载源库的正常模式。

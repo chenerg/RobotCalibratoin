@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 
 from export_lerobot import CAMERAS, WINDOW, export, jsonl, write
 from check_lerobot import verify
-from unified55 import pack
+from unified55 import INFO, pack
 
 
 def video(path):
@@ -50,8 +50,11 @@ def run(base, stats):
         windows.append(idx)
         annotations=[dict(start_frame=0,end_frame=n,action_text=f"Check offset {old}")]
         entries.append(dict(episode_index=old,action_config=annotations,tasks=["Test two files"],length=n))
+        state = np.zeros((n,55))
+        state[:,:14] = np.arange(n)[:,None]*.001 + np.arange(14)*.01
         b=pa.table(dict(episode_index=[old]*n,task_index=[0]*n,timestamp=np.arange(n)/30,
-                        frame_index=np.arange(n),action_unified=np.zeros((n,55)).tolist(),
+                        frame_index=np.arange(n),state_unified=state.tolist(),
+                        mask_state=np.ones_like(state).tolist(),action_unified=np.zeros((n,55)).tolist(),
                         mask_action=np.ones((n,55)).tolist()))
         tcp=np.zeros((n,7))
         tcp[:,0]=old+np.arange(n)*.001
@@ -81,7 +84,7 @@ def run(base, stats):
     jsonl(root/WINDOW,windows)
     jsonl(root/"episode-qc.jsonl",[dict(episode_index=x,is_trainable=True,split="train") for x in (2,8)])
     jsonl(cache/"episodes.jsonl",rows)
-    write(cache/"info.json",dict(layout="agibot-tcp-gripper-55d-v1",version="tcp-tip-v3"))
+    write(cache/"info.json",dict(layout=INFO["layout"],version="tcp-tip-v3"))
     export(Namespace(out=out,source=src,sidecars=[cache],offline_cache=None,stats_script=stats,workers=1))
     dest=out/"task_7"
     assert (dest/"videos").is_symlink()

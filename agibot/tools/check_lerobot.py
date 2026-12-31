@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 import torch
+from unified55 import INFO
 from export_lerobot import CAMERAS, WINDOW
 from veomni.data.causal_cosmos3.datasets.dataset import ActionDataset
 from veomni.data.causal_cosmos3.datasets.frame_dataset import ActionFrameDataset, FrameCandidateConfig
@@ -24,8 +25,11 @@ def verify(path, video):
         # The reader resolves the dataset root, including mount aliases such as /mnt/sfs.
         root = Path(r["lerobot_path"]).resolve()
         info = json.loads((root/"meta/info.json").read_text())
-        yam = info.get("custom", {}).get("layout") == "yam-tcp-55d-v1"
-        active = np.r_[0:6, 7:13, 14:30] if yam else np.arange(14, 30)
+        layout = info.get("custom", {}).get("layout")
+        if layout == "yam-tcp-55d-v1":
+            active = np.r_[0:6, 7:13, 14:30]
+        else:
+            active = np.arange(0 if layout == INFO["layout"] else 14, 30)
         processor = ActionProcessor(str(root/"meta/causal_action_stats.json"))
         ds = ActionFrameDataset(root,source=root.name,processor=processor,
                 columns=columns,candidates=FrameCandidateConfig(**candidates),

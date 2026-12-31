@@ -13,6 +13,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from unified55 import INFO
+
 CAMERAS = dict(head="observation.images.head", left="observation.images.left_wrist",
                right="observation.images.right_wrist")
 DATA = "data/chunk-{chunk_index:03d}/file-{file_index:06d}.parquet"
@@ -72,7 +74,7 @@ def check(b, row, ep, idx):
     require(0 <= lo < hi <= n, "Invalid source window")
     s, a, ms, ma = (matrix(b, k) for k in ("state_unified", "action_unified", "mask_state", "mask_action"))
     mask = np.zeros(55, np.float32)
-    mask[14:30] = 1
+    mask[:30] = 1
     require(np.isfinite(s).all() and np.isfinite(a).all() and not s[:, mask==0].any()
             and not a[:, mask==0].any(), "Invalid 55D values or padding")
     for q in (s[:,17:21], s[:,24:28]):
@@ -80,13 +82,13 @@ def check(b, row, ep, idx):
     for g in (s[:,28:30], a[:,28:30]):
         require(((0 <= g) & (g <= 1)).all(), "Invalid gripper openness")
     expected = np.broadcast_to(mask, ma.shape).copy()
-    target = s[np.minimum(np.arange(n)+1, n-1),14:28]
+    target = s[np.minimum(np.arange(n)+1, n-1),:28]
     for t in row.get("breaks", []):
         require(0 <= t < n-1 and row.get("review_reasons"), "Invalid source break")
-        expected[t,14:28] = 0
+        expected[t,:28] = 0
         target[t] = 0
     require(np.all(ms == mask) and np.array_equal(ma, expected), "Unexpected feature mask")
-    require(np.array_equal(a[:,14:28], target), "Expected next TCP and terminal hold")
+    require(np.array_equal(a[:,:28], target), "Expected next joints and TCP and terminal hold")
 
 
 def source_labels(root, idx, b):
@@ -97,6 +99,8 @@ def source_labels(root, idx, b):
     part = part.filter(pc.equal(part["episode_index"], idx["episode_index"]))
     for k in cols[:4]:
         require(part[k].equals(b[k]), f"Source mismatch: {k}")
+    require(np.array_equal(matrix(part, "state_unified")[:, :14], matrix(b, "state_unified")[:, :14]),
+            "Arm joint state mismatch")
     for k in ("state_unified", "action_unified", "mask_action"):
         require(np.allclose(matrix(part,k)[:,28:30], matrix(b,k)[:,28:30], rtol=0, atol=1e-7),
                 f"Gripper mismatch: {k}")
@@ -213,9 +217,9 @@ def export_task(src, out, task, records, cache):
     write(meta/"info.json", dict(codebase_version="v3.0",robot_type="agibot_g1",fps=info["fps"],
           chunks_size=1000,total_episodes=len(records),total_frames=frames,total_tasks=len(tasks),
           data_path=DATA,video_path=info["video_path"],features=features,
-          custom=dict(source_task=str(root),layout="agibot-tcp-gripper-55d-v1",
+          custom=dict(source_task=str(root),layout=INFO["layout"],
                       eef="head optical fixed closed tips, xyz metres and xyzw",
-                      action="next TCP, terminal hold valid, current gripper command",
+                      action="next measured arm joints (rad) and TCP, terminal hold valid, current gripper command",
                       review_only=any(not r["train_ready"] for r in reports))))
     return mapping
 
@@ -226,8 +230,8 @@ def export(args):
     groups = defaultdict(list)
     for sidecars in args.sidecars:
         info = read(sidecars / "info.json")
-        require(info["layout"]=="agibot-tcp-gripper-55d-v1" and info["version"]=="tcp-tip-v3",
-                "Use calibrated 55D sidecars")
+        require(info["layout"]==INFO["layout"] and info["version"]=="tcp-tip-v3",
+                "Regenerate calibrated 55D sidecars with arm joints")
         with (sidecars / "episodes.jsonl").open() as f:
             for row in map(json.loads, f):
                 groups[int(row["task_id"])].append((sidecars / row["eef_path"], row))
