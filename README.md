@@ -107,6 +107,21 @@ python common/merge_action_stats.py "$OUT/train.json" --output "$OUT/merged_acti
 
 YAM 只有一个数据根目录，直接使用其统计文件即可。Galaxea R1 Pro 已生成全局统计，无需再次合并。
 
+### 仅合并 EEF 和夹爪统计
+
+[merge_eef_stats.py](common/merge_eef_stats.py) 接收多个 unified55 统计 JSON，支持单任务的 `causal_action_stats.json` 和已合并的 `merged_action_stats.json`。示例在仓库根目录执行。
+
+```bash
+python common/merge_eef_stats.py \
+    "$DATA/agibot/standard_v4/merged_action_stats.json" \
+    "$DATA/lingbot-gm-100/agibotg1-120s/standard_v4/merged_action_stats.json" \
+    --output "$DATA/merged_eef_stats.json"
+```
+
+输入的块长度和窗口索引需一致，任务根目录不能重复。省略 `--output` 时写入当前目录的 `merged_eef_stats.json`。脚本分别合并 `state` 和 `action`，保留 55 维布局，仅启用左手 TCP `[14:21]`、右手 TCP `[21:28]` 和左右夹爪 `[28:30]` 中有样本的通道。其余通道置零且 `valid=false`。训练时应同步屏蔽这些通道，否则归一化会报错。
+
+均值和总体方差按各通道的有效样本数合并。位置和夹爪的归一化下界取各输入 q01 的最小值，上界取 q99 的最大值。有效四元数通道的归一化范围固定为 `[-1, 1]`。
+
 ### 转换进度
 
 部署时请保留仓库根目录的 [conversion_progress.py](conversion_progress.py)。如果只复制单个机型目录，请把该文件一并放在机型目录的上一级。
