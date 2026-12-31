@@ -94,6 +94,19 @@ python -u lingbot-gm-100-galaxear1pro/tools/convert.py \
 
 在对应命令末尾加 `--dry-run` 可先预检。AgiBot 支持在同配置输出目录断点续跑，其余四个入口要求输出目录尚不存在。AgiBot 缺少关节缓存时，需配置好 OBS 的 `rclone` 远端，或通过 `--joint-source` 指定本地关节数据。
 
+### 合并任务统计
+
+AgiBot、G1 120s 和 OmniPicker 转换完成后，可分别用各自的 `train.json` 合并多个任务的统计。以 AgiBot 为例，在仓库根目录执行以下命令。
+
+```bash
+OUT=/mnt/sfs/chenzhi/data/agibot/standard_v4
+python common/merge_action_stats.py "$OUT/train.json" --output "$OUT/merged_action_stats.json"
+```
+
+[合并脚本](common/merge_action_stats.py) 取自 Causal-WAM-Veomni 的 `b59aa48` 版本。它校验清单与各任务的 `meta/causal_action_stats.json` 是否匹配，按通道有效样本数合并均值和方差，无需重读 Parquet 内容。合并后的 q01 取各任务 q01 的最小值，q99 取各任务 q99 的最大值。它们与汇总所有样本后重新计算的分位数可能不同。
+
+YAM 只有一个数据根目录，直接使用其统计文件即可。Galaxea R1 Pro 已生成全局统计，无需再次合并。
+
 ### 转换进度
 
 部署时请保留仓库根目录的 [conversion_progress.py](conversion_progress.py)。如果只复制单个机型目录，请把该文件一并放在机型目录的上一级。
