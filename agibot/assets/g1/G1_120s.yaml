@@ -1,0 +1,182 @@
+urdf: G1_120s.urdf
+loops:
+  - a:
+      n: gripper_l_outer_link4
+      p: [-0.01546, 0.0156, 0]
+      q: [1, 0, 0, 0]
+    b:
+      n: gripper_l_outer_link2
+      p: [-0.00932, 0.05635, 0]
+      q: [1, 0, 0, 0]
+    x:
+      stiffness: 10000000
+      damping: 10000
+    y:
+      stiffness: 10000000
+      damping: 10000
+  - a:
+      n: gripper_l_inner_link4
+      p: [-0.01546, 0.0156, 0]
+      q: [1, 0, 0, 0]
+    b:
+      n: gripper_l_inner_link2
+      p: [-0.00932, 0.05635, 0]
+      q: [1, 0, 0, 0]
+    x:
+      stiffness: 10000000
+      damping: 10000
+    y:
+      stiffness: 10000000
+      damping: 10000
+  - a:
+      n: gripper_r_outer_link4
+      p: [-0.01546, 0.0156, 0]
+      q: [1, 0, 0, 0]
+    b:
+      n: gripper_r_outer_link2
+      p: [-0.00932, 0.05635, 0]
+      q: [1, 0, 0, 0]
+    x:
+      stiffness: 10000000
+      damping: 10000
+    y:
+      stiffness: 10000000
+      damping: 10000
+  - a:
+      n: gripper_r_inner_link4
+      p: [-0.01546, 0.0156, 0]
+      q: [1, 0, 0, 0]
+    b:
+      n: gripper_r_inner_link2
+      p: [-0.00932, 0.05635, 0]
+      q: [1, 0, 0, 0]
+    x:
+      stiffness: 10000000
+      damping: 1000
+    y:
+      stiffness: 10000000
+      damping: 1000
+
+dof:
+  - joint: body_joint1
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: body_joint2
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: head_joint1
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: head_joint2
+    stiffness: 57000000.0
+    damping: 10000.0
+
+  - joint: arm_l_joint1
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_l_joint2
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_l_joint3
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_l_joint4
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_l_joint5
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_l_joint6
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_l_joint7
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint1
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint2
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint3
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint4
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint5
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint6
+    stiffness: 57000000.0
+    damping: 10000.0
+  - joint: arm_r_joint7
+    stiffness: 5700000.0
+    damping: 10000.0
+  - joint: gripper_l_outer_joint1
+    stiffness: 10000000
+    damping: 2000
+    slave: gripper_l_((inner)|(outer))_joint\d
+  - joint: gripper_r_outer_joint1
+    stiffness: 10000000
+    damping: 2000
+    slave: gripper_r_((inner)|(outer))_joint\d
+
+cameras:
+  observe:
+    mount: base_link
+    width: 640
+    height: 360
+    p: [2, 0, 1]
+    q: [0.000787377, -0.149438, 0.000118971, 0.988771]
+  head:
+    mount: head_link2
+    width: 640
+    height: 360
+    p: [0.06267590820789337, -0.059324659407138824, -0.003115817904472351]
+    q: [-0.7040534163115586, -0.7013143558235252, 0.06320951933409258, 0.09204084941703732]
+    near: 0.08
+    far: 10.0
+    fx: 330
+    fy: 330
+  hand_left:
+    mount: gripper_l_base_link
+    width: 640
+    height: 360
+    p: [-0.00584246963262558, -0.07908689975738525, 0.07705022394657135]
+    q: [-0.5933178364876402, -0.3757238700293263, 0.3724778896109108, -0.6066842178158374]
+    near: 0.05
+    far: 10.0
+    fx: 320
+    fy: 320
+    gripper: gripper_left
+    use_bg_mask: true
+  hand_right:
+    mount: gripper_r_base_link
+    width: 640
+    height: 360
+    p: [-0.00584246963262558, -0.07908689975738525, 0.07705022394657135]
+    q: [-0.5933178364876402, -0.3757238700293263, 0.3724778896109108, -0.6066842178158374]
+    near: 0.05
+    far: 10.0
+    fx: 320
+    fy: 320
+    gripper: gripper_right
+    use_bg_mask: true
+segment_filter:
+  left: '^((gripper)|(arm))_l_(\w+)$'
+  right: '^((gripper)|(arm))_r_(\w+)$'
+  arm: '^(arm_[lr]_(\w+))|(gripper_[lr]_(center|base)_(\w+))$'
+  gripper: '^gripper_[lr]_(inner|outer)_(\w+)$'
+
+compatible_datasets: [AgibotDataset, AgibotCompetitionDataset]
+
+parts:
+  left:
+    end_effector: arm_l_end_link
+    move_group: '^arm_l_joint\d+$'
+    gripper: gripper_left
+  right:
+    end_effector: arm_r_end_link
+    move_group: '^arm_r_joint\d+$'
+    gripper: gripper_right

@@ -1,0 +1,6 @@
+{
+ "parent": "{side}_gripper_link",
+ "definition": "Closed finger tip midpoint. X along opening, Y away from wrist camera, Z toward fingers.",
+ "T_gripper_tcp": [[0,-1,0,0.0000001685],[-1,0,0,0],[0,0,-1,-0.07789],[0,0,0,1]],
+ "tip_in_finger_m": [[0,-0.012,-0.041],[0,0.012,-0.041]]
+}

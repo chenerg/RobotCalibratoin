@@ -1,0 +1,131 @@
+{
+  "mode": "tip",
+  "definition": "fixed_closed_fingertip_midpoint",
+  "offset_z_m": 0.2293802062578691,
+  "units": "m",
+  "convention": "tcp-tip-v3",
+  "axes": {
+    "x": "jaw opening (Y cross Z)",
+    "y": "away from wrist camera",
+    "z": "wrist to tips"
+  },
+  "transforms": {
+    "left_tcp": {
+      "wrist": "hand_left",
+      "nominal_wrist_y_tcp_m": -0.07908689975738525,
+      "parent": "gripper_l_base_link",
+      "flange": "arm_l_end_link",
+      "T_gripper_base_tcp": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.2293802062578691
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "T_flange_tcp": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.2561802062578691
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "right_tcp": {
+      "wrist": "hand_right",
+      "nominal_wrist_y_tcp_m": -0.07908689975738525,
+      "parent": "gripper_r_base_link",
+      "flange": "arm_r_end_link",
+      "T_gripper_base_tcp": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.2293802062578691
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "T_flange_tcp": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.2561802062578691
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  },
+  "derived_from": "G1_120s.urdf, G1_120s.yaml, gripper_link5.glb"
+}

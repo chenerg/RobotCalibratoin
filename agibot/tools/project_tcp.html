@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgiBot · TCP 投影检验</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#edf3f9;font:14px/1.6 system-ui,sans-serif}
+main{max-width:1920px;margin:auto;padding:22px 3%}header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:16px}h1{font-size:21px;margin:0}small,.muted{color:#a8b8cb}
+button,select,input,a{font:inherit;color:inherit;border:1px solid #3b4858;background:#202b39;border-radius:7px;padding:6px 11px;cursor:pointer;text-decoration:none}
+button:hover,a:hover,button.active{border-color:#64dcd5;color:#8efff6}button:disabled{opacity:.4;cursor:default}
+#save{background:#87e6d7;color:#10282c;font-weight:650}nav{margin-bottom:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 286px;gap:16px;align-items:start}aside{position:sticky;top:10px;background:#19222e;padding:18px;border-radius:12px}
+#gallery{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:12px}
+.card{padding:0;overflow:hidden;text-align:left;background:#19222e}
+.card.active{box-shadow:0 0 0 1px #64dcd5}
+.caption{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;flex-wrap:wrap}
+.stage{display:block;position:relative;background:#05080b}
+.stage img{display:block;width:100%}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.marking canvas{cursor:crosshair}
+@media(max-width:1100px){#gallery{grid-template-columns:repeat(min(2,var(--cols,3)),minmax(0,1fr))}}
+@media(max-width:600px){#gallery{grid-template-columns:1fr}}
+.left{color:#45eaff}.right{color:#ff69c8}hr{border:0;border-top:1px solid #344151;margin:17px 0}
+h2{font-size:15px;margin:0 0 10px}p{margin:9px 0}#values{font:13px/1.8 ui-monospace,monospace}#note{width:100%;cursor:text}
+#err{color:#ffc275;white-space:pre-wrap}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}
+@media(max-width:860px){.grid{grid-template-columns:1fr}main{padding:12px}}
+</style>
+<main>
+<header><div><h1>AgiBot　/　TCP 投影检验</h1><small id="stats"></small></div>
+<div class="row"><span id="count"></span><button id="save">导出标注 JSON</button></div></header>
+<div id="err"></div>
+<nav><label>任务 <select id="task"></select></label><label>Episode <select id="ep"></select></label>
+<button id="prev">← 上一个 Episode</button><button id="next">下一个 Episode →</button>
+<label>每行 <select id="cols"><option>3</option><option>2</option><option>1</option></select> 帧</label>
+<button id="toggle">全部看原图</button><a id="download" download>下载选中帧投影图</a></nav>
+<div class="grid"><section id="gallery"></section>
+<aside>
+<h2 id="frame"></h2><div id="meta" class="muted"></div>
+<hr><div class="row"><strong class="left">⊙ L 左夹爪</strong><strong class="right">◇ R 右夹爪</strong></div>
+<p id="legend"></p><div id="values"></div>
+<hr><h2>人工标注</h2>
+<div class="row"><button id="left" class="left">标左手</button><button id="right" class="right">标右手</button><button id="clear">清除本帧</button></div>
+<p class="muted">点击帧标题切换审核对象。选择左右手后，可直接在任意帧上标点。十字为人工点，虚线连接投影点。再次点击可修正。</p>
+<select id="status"><option>未审核</option><option>通过</option><option>有偏差</option><option>遮挡或无法判断</option></select>
+<p><input id="note" placeholder="本帧备注"></p>
+<small id="storage">标注暂存于当前浏览器，请导出留存。</small>
+<hr><details><summary>相机参数与 TCP 位姿</summary><pre id="params"></pre></details>
+<p class="muted">TCP 是闭合指尖的固定中点。张开时，人工点与投影点的距离仅供参考。投影假设全幅缩放。</p>
+</aside></div></main>
+<script src="catalog.js"></script>
+<script>
+const $=id=>document.getElementById(id), key='agibot-'+report.run
+let data=[],pos=0,side='',raw=false,notes={},item,entry,id,base,task,cards=[]
+function warn(){$('storage').textContent='浏览器无法暂存，请在关闭前导出标注。'}
+try{notes=JSON.parse(localStorage.getItem(key)||'{}')}catch{warn()}
+$('stats').textContent=report.tasks.length+' 个任务 · '+report.tasks.reduce((s,t)=>s+t.count,0)+' 段 · '+report.frames+' 帧 · '+(report.sampling==='window'?'训练窗口':'完整片段')
+$('legend').innerHTML='<b style="color:#ff6969">X</b>　<b style="color:#54ec62">Y</b>　<b style="color:#599aff">Z</b>　轴长 '+report.axis+' mm'
+if(report.errors.length)$('err').textContent=report.errors.length+' 段生成失败，请查看 summary.json'
+for(const r of report.tasks)$('task').add(new Option(r.task,r.task))
+function load(last=false){
+ const s=document.createElement('script')
+ $('prev').disabled=$('next').disabled=$('ep').disabled=true
+ task=$('task').value
+ s.src='task_'+task+'/data.js'
+ s.dataset.last=last?'1':'0'
+ s.onerror=()=>{$('err').textContent='无法加载 '+s.src}
+ document.head.append(s)
+}
+function register(t,list){
+ if(String(t)!==task)return
+ $('ep').disabled=false
+ data=list
+ $('ep').replaceChildren(...data.map((e,i)=>new Option(e.index+' / ID '+e.id,i)))
+ selectEpisode(document.currentScript.dataset.last==='1')
+ document.currentScript.remove()
+}
+function selectEpisode(last=false){
+ if(last)$('ep').selectedIndex=data.length-1
+ entry=data[$('ep').selectedIndex]
+ base='task_'+task+'/'
+ cards=entry.frames.map((f,i)=>{
+  const card=document.createElement('button')
+  card.className='card'
+  card.innerHTML='<span class="caption"><strong></strong><small></small></span><span class="stage"><img><canvas></canvas></span>'
+  const img=card.querySelector('img'), canvas=card.querySelector('canvas')
+  img.alt='头部相机 · 帧 '+f.frame
+  img.style.aspectRatio=entry.size.join('/')
+  ;[canvas.width,canvas.height]=entry.size
+  card.querySelector('strong').textContent='帧 '+f.frame
+  card.onclick=e=>{
+   show(i)
+   if(!side||e.target!==canvas||!img.complete||!img.naturalWidth)return
+   const r=canvas.getBoundingClientRect()
+   record()[side]=[(e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height]
+   persist()
+  }
+  return {card,img,canvas,key:[task,entry.index,f.frame].join('/')}
+ })
+ $('gallery').replaceChildren(...cards.map(c=>c.card))
+ updateImages()
+ cards.forEach((_,i)=>render(i))
+ show(0)
+}
+function updateImages(){
+ cards.forEach(({img},i)=>img.src=base+entry.frames[i].file+(raw?'':'_tcp')+'.jpg')
+ $('toggle').textContent=raw?'全部看投影':'全部看原图'
+}
+function show(i){
+ pos=i;item=entry.frames[i];id=cards[i].key
+ const a=notes[id]||{}
+ $('status').value=a.status||'未审核';$('note').value=a.note||''
+ $('frame').textContent='帧 '+item.frame+'　·　'+(i+1)+' / '+entry.frames.length
+ $('meta').textContent='视频帧 '+item.videoFrame+'　'+entry.size.join(' × ')+(entry.warning?' ⚠ 时钟异常':'')
+ $('params').textContent=entry.video+'\nK\n'+entry.K.map(r=>r.map(x=>x.toFixed(2)).join('  ')).join('\n')+'\nD '+entry.D.map(x=>x.toFixed(5)).join(' ')+'\nxyz (m) / xyzw\n'+['left','right'].map(k=>k+' '+item[k].pose.map(x=>x.toFixed(4)).join(' ')).join('\n')
+ cards.forEach(({card},j)=>card.classList.toggle('active',j===i))
+ $('download').href=base+item.file+'_tcp.jpg'
+ $('prev').disabled=!$('ep').selectedIndex&&!$('task').selectedIndex
+ $('next').disabled=$('ep').selectedIndex===data.length-1&&$('task').selectedIndex===report.tasks.length-1
+ render()
+}
+function render(i=pos){
+ const {card,canvas,key}=cards[i],ctx=canvas.getContext('2d')
+ const a=notes[key]||{},item=entry.frames[i]
+ card.querySelector('small').textContent=(a.left?'L ':'')+(a.right?'R ':'')+(a.status||'未审核')
+ $('count').textContent=Object.keys(notes).length+' 帧已记录'
+ ctx.clearRect(0,0,...entry.size)
+ if(i===pos)$('values').replaceChildren()
+ for(const k of ['left','right']){
+  const p=item[k].uv[0],q=a[k],line=document.createElement('div')
+  line.className=k
+  line.textContent=(k==='left'?'L ':'R ')+(p?p.map(x=>x.toFixed(1)).join(', ')+' px'+(item[k].visible?'':' · 画外'):'相机后方')
+  if(q){
+   ctx.strokeStyle=k==='left'?'#45eaff':'#ff69c8';ctx.lineWidth=2;ctx.shadowColor='black';ctx.shadowBlur=3
+   const [x,y]=q
+   if(p){
+    ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(...p);ctx.stroke();ctx.setLineDash([])
+    line.textContent+=' · Δ '+Math.hypot(x-p[0],y-p[1]).toFixed(1)+' px'
+   }
+   ctx.beginPath();ctx.moveTo(x-8,y);ctx.lineTo(x+8,y);ctx.moveTo(x,y-8);ctx.lineTo(x,y+8);ctx.stroke()
+  }
+  if(i===pos)$('values').append(line)
+ }
+}
+function persist(){
+ try{localStorage.setItem(key,JSON.stringify(notes))}catch{warn()}
+ render()
+}
+function record(){
+ const a=notes[id]??={task:Number(base.slice(5,-1)),episode:entry.index,agibot_episode_id:entry.id,frame:item.frame,videoFrame:item.videoFrame,size:entry.size,projected:{left:item.left.uv[0],right:item.right.uv[0]}}
+ a.note=$('note').value;a.status=$('status').value
+ return a
+}
+$('status').onchange=$('note').oninput=()=>{record();persist()}
+$('clear').onclick=()=>{delete notes[id];persist();show(pos)}
+for(const k of ['left','right'])$(k).onclick=()=>{
+ side=side===k?'':k
+ $('gallery').classList.toggle('marking',!!side)
+ for(const name of ['left','right'])$(name).classList.toggle('active',side===name)
+}
+$('cols').onchange=()=>$('gallery').style.setProperty('--cols',$('cols').value)
+$('save').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({run:report.run,annotations:Object.values(notes)},null,2)],{type:'application/json'}))
+ a.download='tcp-annotations.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+function step(d){
+ const j=$('ep').selectedIndex+d
+ if(j>=0&&j<data.length){$('ep').selectedIndex=j;return selectEpisode()}
+ $('task').selectedIndex+=d;load(d<0)
+}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1)
+$('toggle').onclick=()=>{raw=!raw;updateImages()}
+$('task').onchange=()=>load();$('ep').onchange=()=>selectEpisode()
+document.onkeydown=e=>{
+ if(e.target.matches('input,select'))return
+ if(e.key==='ArrowRight')$('next').click()
+ if(e.key==='ArrowLeft')$('prev').click()
+}
+if(report.tasks.length)load()
+else document.querySelectorAll('button,select,input').forEach(el=>el.disabled=true)
+</script></html>

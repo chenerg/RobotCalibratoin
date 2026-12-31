@@ -1,0 +1,7 @@
+{
+  "source": "/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3",
+  "robot": "OmniPicker",
+  "height": 800,
+  "urdf": "G1_omnipicker_visual.urdf",
+  "stats_script": null
+}

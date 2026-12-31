@@ -1,0 +1,7 @@
+{
+ "source": "/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3",
+ "output": "/mnt/sfs/chenzhi/data/lingbot-gm-100/galaxear1pro",
+ "robot": "GalaxeaR1Pro",
+ "height": 360, "width": 640, "fps": 15,
+ "block": 32
+}

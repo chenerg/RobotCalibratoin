@@ -1,0 +1,7 @@
+{
+  "source": "/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3",
+  "robot": "G1_120s",
+  "height": 720,
+  "urdf": "G1_120s.urdf",
+  "stats_script": null
+}

@@ -1,0 +1,6 @@
+numpy
+scipy
+pyarrow
+av
+Pillow
+opencv-python-headless

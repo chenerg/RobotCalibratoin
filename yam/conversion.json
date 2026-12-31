@@ -1,0 +1,5 @@
+{
+  "source": "/mnt/sfs/public/datasets/yam/standard_v3/yam",
+  "workers": 2,
+  "stats_script": null
+}
