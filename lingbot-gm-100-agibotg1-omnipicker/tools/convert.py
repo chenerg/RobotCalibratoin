@@ -19,6 +19,7 @@ from kinematics import ROOT, TCP, head_tcp, mount_optical
 
 sys.path.append(str(ROOT.parent))
 from conversion_progress import Progress
+from common.lingbot_metadata import episode_index, index
 
 IDS = ["episode_index", "frame_index", "timestamp", "task_index"]
 FIELDS = ["state_unified", "action_unified", "mask_state", "mask_action"]
@@ -43,14 +44,6 @@ def lines(path, records):
     with path.open("w") as f:
         for row in records:
             print(json.dumps(row, ensure_ascii=False, allow_nan=False), file=f)
-
-
-def index(path):
-    with path.open() as f:
-        rows = [json.loads(line) for line in f if line.strip()]
-    lookup = {r["episode_index"]: r for r in rows}
-    require(len(lookup) == len(rows), f"Duplicate IDs in {path}")
-    return lookup
 
 
 def inventory():
@@ -111,7 +104,9 @@ def metadata(src, task, wanted):
     root = src / ("AgiBotG1__" + task)
     meta = root / "meta"
     info = json.loads((meta/"info.json").read_text())
-    ep, qc, win = [index(meta/k) for k in ("episodes.jsonl","qc_index.jsonl","unified_train_index.jsonl")]
+    ep = episode_index(meta)
+    qc = index(meta / "qc_index.jsonl")
+    win = index(meta / "unified_train_index.jsonl")
     require(info["codebase_version"]=="v3.0" and info["fps"]==30 and
             info["splits"] == {"train":f"0:{len(ep)}"} and ep.keys()==qc.keys()
             and win.keys()<=qc.keys(), f"Unexpected source snapshot {task}")

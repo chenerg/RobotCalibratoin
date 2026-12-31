@@ -53,7 +53,7 @@ tail -f check_full.log
 "$PY" tools/project_tcp.py "${OUT}_sample_new" --out preview_new --per-task 0 --frames 2 --check-fk
 ```
 
---dry-run 只核对清单与源元数据。--sample 3 在每组保留清单内等间距取 3 集。可用 --tasks BM-074 --episodes 22 66 指定编号。--skip-stats 跳过统计。检查工具逐集核对 Parquet、视频时间戳、三路首帧、关节与开度、位姿目标、四元数、源夹爪位置、训练窗口和共享统计量。投影工具输出独立静态网页 index.html，--per-task 0 取全部转换集。预览用 JPEG，与数据集视频软链接分离。
+--dry-run 只核对清单与源元数据。优先读取 `meta/episodes.jsonl`，缺失时从 `meta/episodes/chunk-*/*.parquet` 读取 `episode_index`、`length` 和 `tasks`，无需修改源目录。--sample 3 在每组保留清单内等间距取 3 集。可用 --tasks BM-074 --episodes 22 66 指定编号。--skip-stats 跳过统计。检查工具逐集核对 Parquet、视频时间戳、三路首帧、关节与开度、位姿目标、四元数、源夹爪位置、训练窗口和共享统计量。投影工具输出独立静态网页 index.html，--per-task 0 取全部转换集。预览用 JPEG，与数据集视频软链接分离。
 
 ## 时间对齐和视频
 

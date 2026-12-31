@@ -19,6 +19,7 @@ from kinematics import ROOT, TCP, head_tcp, mount_optical
 
 sys.path.append(str(ROOT.parent))
 from conversion_progress import Progress
+from common.lingbot_metadata import episode_index, index
 
 IDS = ["episode_index", "frame_index", "timestamp", "task_index"]
 FIELDS = ["state_unified", "action_unified", "mask_state", "mask_action"]
@@ -43,18 +44,6 @@ def lines(path, records):
     with path.open("w") as f:
         for row in records:
             print(json.dumps(row, ensure_ascii=False, allow_nan=False), file=f)
-
-
-def index(path):
-    with path.open() as f:
-        rows = [json.loads(line) for line in f if line.strip()]
-    return by_episode(rows, path)
-
-
-def by_episode(rows, path):
-    lookup = {r["episode_index"]: r for r in rows}
-    require(len(lookup) == len(rows), f"Duplicate IDs in {path}")
-    return lookup
 
 
 def inventory():
@@ -109,21 +98,6 @@ def matrix(b, k, width=55):
     require((fixed or variable) and not col.null_count and not col.values.null_count,
             f"Invalid column {k}")
     return col.flatten().to_numpy().reshape(len(b),width)
-
-
-def episode_index(meta):
-    path = meta / "episodes.jsonl"
-    if path.exists():
-        return index(path)
-
-    directory = meta / "episodes"
-    files = sorted(directory.glob("chunk-*/*.parquet"))
-    if not files:
-        raise FileNotFoundError(f"Missing {path} and {directory}/chunk-*/*.parquet")
-    rows = []
-    for file in files:
-        rows.extend(pq.read_table(file, columns=["episode_index", "length", "tasks"]).to_pylist())
-    return by_episode(rows, directory)
 
 
 def metadata(src, task, wanted):
