@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from kinematics import ROOT, TCP, head_tcp, mount_optical
+
+sys.path.append(str(ROOT.parent))
+from conversion_progress import Progress
 
 IDS = ["episode_index", "frame_index", "timestamp", "task_index"]
 FIELDS = ["state_unified", "action_unified", "mask_state", "mask_action"]
@@ -153,7 +157,7 @@ def videos(root, info, row, n, cache, reasons):
     return result
 
 
-def export_task(job):
+def export_task(job, counts):
     src,stage,task,wanted = job
     root,info,eps,qc,win = metadata(src,task,wanted)
     dest = stage / ("task_"+task)
@@ -219,6 +223,7 @@ def export_task(job):
             source_row_group=row["row_group"],data_path=path,train=not reasons))
         reports.append(dict(**refs,train=not reasons,source_qc=row,breaks=breaks,review_reasons=reasons))
         offset+=n
+        counts.add(episodes=1, frames=n)
     pq.write_table(pa.Table.from_pylist(metadata_rows),meta/"episodes/chunk-000/file-000.parquet")
     lines(meta/"episodes.jsonl",entries)
     lines(dest/WINDOW,windows)
@@ -229,6 +234,7 @@ def export_task(job):
          features={k:info["features"][k] for k in [*b.column_names,*VIEWS]},
          custom=dict(source_task=str(root),layout="gm100-joint-tcp-open-55d-v1",camera_class=task,
             eef="head optical fixed closed tips, metres, xyzw",action="current commands, next measured TCP, terminal hold")))
+    counts.add(tasks=1)
     return task,train,mapping
 
 
@@ -274,25 +280,29 @@ def main():
     if not args.skip_stats and (not stats or not stats.is_file()):
         p.error("Provide --stats-script or CAUSAL_WAM_ROOT, or use --skip-stats")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        stage = Path(tmp)/"dataset"
-        with ThreadPoolExecutor(args.workers) as pool:
-            results = list(pool.map(export_task, ((src,stage,t,g) for t,g in selected.items())))
-        train = [dict(lerobot_path=str(out/("task_"+t)),episodes=ids) for t,ids,_ in results if ids]
-        summary["train"] = sum(len(r["episodes"]) for r in train)
-        summary["excluded_from_train"] = summary["episodes"]-summary["train"]
-        summary["stats"] = "skipped" if args.skip_stats or not train else "pending"
-        save(stage/"train.json",train)
-        lines(stage/"episode_mapping.jsonl",(r for _,_,rows in results for r in rows))
-        save(stage/"summary.json",summary)
-        stage.rename(out)
-    if summary["stats"] == "pending":
-        subprocess.run([sys.executable,str(stats),str(out/"train.json"),"--workers",str(args.workers),
-                        "--block","32","--episode-window-index",WINDOW],check=True)
-        for r in train:
-            json.loads((Path(r["lerobot_path"])/"meta/causal_action_stats.json").read_text())
-        summary["stats"] = "complete"
-        save(out/"summary.json",summary)
+    with Progress(summary["robot"], min(args.workers, len(selected)), len(selected),
+                  summary["episodes"], summary["frames"]) as progress:
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            stage = Path(tmp)/"dataset"
+            with ThreadPoolExecutor(args.workers) as pool:
+                jobs = ((src, stage, t, g) for t, g in selected.items())
+                results = list(pool.map(partial(export_task, counts=progress.counts), jobs))
+            train = [dict(lerobot_path=str(out/("task_"+t)),episodes=ids) for t,ids,_ in results if ids]
+            summary["train"] = sum(len(r["episodes"]) for r in train)
+            summary["excluded_from_train"] = summary["episodes"]-summary["train"]
+            summary["stats"] = "skipped" if args.skip_stats or not train else "pending"
+            save(stage/"train.json",train)
+            lines(stage/"episode_mapping.jsonl",(r for _,_,rows in results for r in rows))
+            save(stage/"summary.json",summary)
+            stage.rename(out)
+        if summary["stats"] == "pending":
+            progress.report("statistics")
+            subprocess.run([sys.executable,str(stats),str(out/"train.json"),"--workers",str(args.workers),
+                            "--block","32","--episode-window-index",WINDOW],check=True)
+            for r in train:
+                json.loads((Path(r["lerobot_path"])/"meta/causal_action_stats.json").read_text())
+            summary["stats"] = "complete"
+            save(out/"summary.json",summary)
     print(json.dumps(summary))
 
 

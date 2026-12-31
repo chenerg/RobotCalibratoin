@@ -23,6 +23,14 @@ from joint_cache import fingerprint, trajectories
 from g1 import ROOT, TCP, URDF, head_tcp
 from unified55 import INFO, pack
 
+sys.path.append(str(ROOT.parent))
+from conversion_progress import Progress
+
+
+def init_worker(counts):
+    global worker_counts
+    worker_counts = counts
+
 
 def convert(args, stage):
     task = args.task
@@ -39,7 +47,7 @@ def convert(args, stage):
     cols = ["frame_index", "episode_index", "timestamp", "task_index", "state_unified",
             "mask_state", "source.state_unified", "action_unified", "mask_action"]
     rows, total = [], 0
-    for num, i in enumerate(sorted(records), 1):
+    for i in sorted(records):
         rec, idx = records[i], indices[i]
         require(rec["numeric_ok"] and rec["wrist_side_ok"] and rec["path"] ==
                 f"AgibotWorld/param/{task}/{rec['agibot_episode_id']}/optimize/", f"Bad profile {i}")
@@ -77,8 +85,7 @@ def convert(args, stage):
         pq.write_table(data, stage / row["eef_path"], compression="zstd")
         total += n
         rows.append(row)
-        if num % 25 == 0 or num == len(records):
-            print(f"task_{task}: converted {num}/{len(records)} episodes, {total} frames",flush=True)
+        worker_counts.add(episodes=1, frames=n)
     mapping = export_task(args.source, stage, task, [(stage/r["eef_path"], r) for r in rows], None)
     jsonl(stage / f"task_{task}/meta/episode_mapping.jsonl", mapping)
     write(stage / f"task_{task}/meta/tcp_conversion.json", dict(
@@ -104,6 +111,7 @@ def run_task(args):
         require({r["episode_index"]: r["agibot_episode_id"] for r in mapping} ==
                 {i: row[0] for i, row in args.expected.items()} and
                 all((dest/r["data_path"]).is_file() for r in mapping), f"Incomplete {dest}")
+        worker_counts.add(episodes=len(mapping), frames=sum(r[1] for r in args.expected.values()), reused=True)
         if (meta/"complete.json").is_file():
             require(not any(r["source_split"] == "train" for r in mapping)
                     or (meta/"causal_action_stats.json").is_file(), f"Missing statistics in {dest}")
@@ -119,8 +127,12 @@ def run_task(args):
         with tempfile.TemporaryDirectory(dir=meta) as temp:
             manifest = Path(temp)/"train.json"
             write(manifest, [dict(lerobot_path=str(dest), episodes=train)])
-            subprocess.run([sys.executable, str(args.stats_script), str(manifest), "--workers", "1",
-                            "--block", "32", "--episode-window-index", WINDOW], check=True)
+            worker_counts.add(stats=1)
+            try:
+                subprocess.run([sys.executable, str(args.stats_script), str(manifest), "--workers", "1",
+                                "--block", "32", "--episode-window-index", WINDOW], check=True)
+            finally:
+                worker_counts.add(stats=-1)
         require((meta/"causal_action_stats.json").is_file(), f"No statistics in {dest}")
     write(meta/"complete.json", dict(task=task, episodes=len(mapping)))
     return "converted"
@@ -263,24 +275,32 @@ def main():
         for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
             os.environ[var] = "1"
         failed = read(out/"failures.json") if (out/"failures.json").exists() else {}
-        with ProcessPoolExecutor(max_workers=min(args.workers, len(jobs)),
-                                 mp_context=multiprocessing.get_context("spawn")) as pool:
-            futures = {}
-            for job in jobs:
-                job.stats_script = stats
-                futures[pool.submit(run_task, job)] = f"task_{job.task}"
-            for future in as_completed(futures):
-                task = futures[future]
-                try:
-                    print(task, future.result(), flush=True)
-                    failed.pop(task, None)
-                except Exception as exc:
-                    failed[task] = f"{type(exc).__name__}: {exc}"
-                    print(task, failed[task], file=sys.stderr, flush=True)
-        publish(out, args.source, failed)
-        errors = failed.keys() & set(futures.values())
-        if errors:
-            raise SystemExit(f"{len(errors)} failed tasks. See {out}/failures.json")
+        ctx = multiprocessing.get_context("spawn")
+        workers = min(args.workers, len(jobs))
+        episodes = sum(len(job.expected) for job in jobs)
+        frames = sum(row[1] for job in jobs for row in job.expected.values())
+        with Progress("AgiBot", workers, len(jobs), episodes, frames, context=ctx) as progress:
+            with ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
+                                     initializer=init_worker, initargs=(progress.counts,)) as pool:
+                futures = {}
+                for job in jobs:
+                    job.stats_script = stats
+                    futures[pool.submit(run_task, job)] = f"task_{job.task}"
+                for future in as_completed(futures):
+                    task = futures[future]
+                    try:
+                        print(task, future.result(), flush=True)
+                        progress.counts.add(tasks=1)
+                        failed.pop(task, None)
+                    except Exception as exc:
+                        progress.counts.add(failed=1)
+                        failed[task] = f"{type(exc).__name__}: {exc}"
+                        print(task, failed[task], file=sys.stderr, flush=True)
+            progress.report("publishing")
+            publish(out, args.source, failed)
+            errors = failed.keys() & set(futures.values())
+            if errors:
+                raise SystemExit(f"{len(errors)} failed tasks. See {out}/failures.json")
 
 
 if __name__ == "__main__":

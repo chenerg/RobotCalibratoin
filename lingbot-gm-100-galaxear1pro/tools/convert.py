@@ -3,9 +3,11 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from functools import partial
 import json
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 
 import numpy as np
@@ -14,6 +16,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from kinematics import ROOT, TCP, head_tcp
+
+sys.path.append(str(ROOT.parent))
+from conversion_progress import Progress
 
 IDS = ["episode_index", "frame_index", "timestamp", "task_index"]
 FIELDS = ["state_unified", "action_unified", "mask_state", "mask_action"]
@@ -187,7 +192,7 @@ def align(length, lag):
     return max(lag, 0), max(-lag, 0), length - abs(lag)
 
 
-def export_task(job):
+def export_task(job, counts):
     src, stage, task, wanted = job
     root, info, eps, qc, win = metadata(src, task, wanted)
     dest = stage / ("task_" + task)
@@ -322,6 +327,7 @@ def export_task(job):
             dict(**refs, train=not reasons, source_qc=row, breaks=breaks, review_reasons=reasons)
         )
         offset += n
+        counts.add(episodes=1, frames=n)
     pq.write_table(pa.Table.from_pylist(metadata_rows), meta / "episodes/chunk-000/file-000.parquet")
     lines(meta / "episodes.jsonl", entries)
     lines(dest / WINDOW, windows)
@@ -350,7 +356,7 @@ def export_task(job):
             ),
         ),
     )
-    print(task, len(entries), len(train), flush=True)
+    counts.add(tasks=1)
     return task, train, mapping
 
 
@@ -404,24 +410,28 @@ def main():
     if args.out.is_symlink() or out.exists() or src in out.parents:
         p.error("Choose a new output directory outside the source")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        stage = Path(tmp) / "dataset"
-        with ThreadPoolExecutor(args.workers) as pool:
-            results = list(pool.map(export_task, ((src, stage, t, g) for t, g in selected.items())))
-        train = [
-            dict(lerobot_path=str(out / ("task_" + t)), episodes=ids) for t, ids, _ in results if ids
-        ]
-        summary["train"] = sum(len(r["episodes"]) for r in train)
-        summary["excluded_from_train"] = summary["episodes"] - summary["train"]
-        summary["stats"] = "skipped" if args.skip_stats or not train else "pending"
-        save(stage / "train.json", train)
-        lines(stage / "episode_mapping.jsonl", (r for _, _, rows in results for r in rows))
-        save(stage / "summary.json", summary)
-        stage.rename(out)
-    if summary["stats"] == "pending":
-        from global_stats import compute
+    with Progress(summary["robot"], min(args.workers, len(selected)), len(selected),
+                  summary["episodes"], summary["frames"]) as progress:
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            stage = Path(tmp) / "dataset"
+            with ThreadPoolExecutor(args.workers) as pool:
+                jobs = ((src, stage, t, g) for t, g in selected.items())
+                results = list(pool.map(partial(export_task, counts=progress.counts), jobs))
+            train = [
+                dict(lerobot_path=str(out / ("task_" + t)), episodes=ids) for t, ids, _ in results if ids
+            ]
+            summary["train"] = sum(len(r["episodes"]) for r in train)
+            summary["excluded_from_train"] = summary["episodes"] - summary["train"]
+            summary["stats"] = "skipped" if args.skip_stats or not train else "pending"
+            save(stage / "train.json", train)
+            lines(stage / "episode_mapping.jsonl", (r for _, _, rows in results for r in rows))
+            save(stage / "summary.json", summary)
+            stage.rename(out)
+        if summary["stats"] == "pending":
+            progress.report("statistics")
+            from global_stats import compute
 
-        compute(out)
+            compute(out)
     print((out / "summary.json").read_text())
 
 

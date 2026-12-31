@@ -20,6 +20,49 @@ python3 download_projections.py --robot agibot  # AgiBot 任务抽样
 
 脚本跳过已存在的目录，不校验或覆盖本地内容。需要重新下载时，先将对应目录移走，再运行相同命令。
 
+## 处理脚本汇总
+
+以下脚本将 `standard_v3` 数据转换为统一的 55 维 LeRobot 训练数据。点击数据集名称查看环境配置、输入路径和验收方法。集数按仓库当前转换清单统计，最终用于训练的集数以输出的 `train.json` 为准。
+
+| 数据集 | 处理目录 | 全量转换入口 | Episode 数 | 建议 workers |
+| --- | --- | --- | ---: | ---: |
+| [AgiBot](agibot/LEROBOT.md) | `agibot` | [`tools/convert_task.py`](agibot/tools/convert_task.py) `--all` | 65,843 | 2 |
+| [YAM](yam/README.md) | `yam` | [`tools/convert.py`](yam/tools/convert.py) | 31,153 | 4 |
+| [LingBot G1 120s](lingbot-gm-100-agibotg1-120s/README.md) | `lingbot-gm-100-agibotg1-120s` | [`tools/convert.py`](lingbot-gm-100-agibotg1-120s/tools/convert.py) | 6,331 | 2 |
+| [OmniPicker](lingbot-gm-100-agibotg1-omnipicker/README.md) | `lingbot-gm-100-agibotg1-omnipicker` | [`tools/convert.py`](lingbot-gm-100-agibotg1-omnipicker/tools/convert.py) | 8,191 | 2 |
+| [Galaxea R1 Pro](lingbot-gm-100-galaxear1pro/README.md) | `lingbot-gm-100-galaxear1pro` | [`tools/convert.py`](lingbot-gm-100-galaxear1pro/tools/convert.py) | 16,162 | 6 |
+| **合计** | | | **127,680** | |
+
+### 从仓库根目录启动
+
+在已安装对应依赖的环境中，按实际路径修改环境变量，再选择需要的命令执行。前四个数据集使用 Causal-WAM 的统计脚本，Galaxea R1 Pro 使用仓库自带的统计脚本。
+
+```bash
+export CAUSAL_WAM_ROOT=/path/to/Causal-WAM-Veomni
+export OPENBLAS_NUM_THREADS=1
+DATA=/mnt/sfs/chenzhi/data
+
+python -u agibot/tools/convert_task.py --all --workers 2 --out "$DATA/agibot/standard_v4"
+python -u yam/tools/convert.py --workers 4 --out "$DATA/yam/standard_v4"
+python -u lingbot-gm-100-agibotg1-120s/tools/convert.py --workers 2 --out "$DATA/lingbot-gm-100/agibotg1-120s/standard_v4"
+python -u lingbot-gm-100-agibotg1-omnipicker/tools/convert.py --workers 2 --out "$DATA/lingbot-gm-100/agibotg1-omnipicker/standard_v4"
+python -u lingbot-gm-100-galaxear1pro/tools/convert.py --workers 6 --out "$DATA/lingbot-gm-100/galaxear1pro/standard_v4"
+```
+
+在对应命令末尾加 `--dry-run` 可先预检。AgiBot 支持在同配置输出目录断点续跑，其余四个入口要求输出目录尚不存在。AgiBot 缺少关节缓存时，需配置好 OBS 的 `rclone` 远端，或通过 `--joint-source` 指定本地关节数据。
+
+### 转换进度
+
+部署时请保留仓库根目录的 [conversion_progress.py](conversion_progress.py)。如果只复制单个机型目录，请把该文件一并放在机型目录的上一级。
+
+转换启动后，主进程每 30 秒输出一行汇总，切换阶段和退出时立即输出。后台运行时可用 `tail -f convert_full.log` 查看重定向到该文件的日志。预检 `--dry-run` 保持原有输出。
+
+- `tasks` 表示已完成任务数。YAM 按白名单中的任务名计数，最后一集写入后计为完成。AgiBot 在任务统计完成或复用成功后计数。
+- `episodes` 和 `frames` 表示已处理的数据量。Galaxea 使用时间对齐后保留的帧数。AgiBot 续跑包含已复用的集数 `reused_episodes`。
+- `elapsed` 是总耗时。平均速度 `speed` 和按帧数估算的转换剩余时间 `conversion_eta` 只计算本次新处理的数据量。无法估算时显示 `--`。ETA 不预测后续统计耗时。
+- YAM 和 LingBot 在计算统计量时显示 `statistics`。AgiBot 按任务并行计算统计量，`stats_workers` 表示正在计算统计量的进程数，汇总清单时显示 `publishing`。
+- 数据达到 100% 后可能还在写入元数据或计算统计量。以 `complete` 为成功标志。AgiBot 的 `failed` 记录本次失败任务数，其他入口遇到异常退出时显示 `failed=1`。排查原因请查看日志中的具体报错。
+
 ## RoboTwin 数据处理
 
 | 工具 | 输入 | 输出 |

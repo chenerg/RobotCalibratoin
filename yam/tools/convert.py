@@ -1,6 +1,7 @@
 """Export a single LeRobot v3 YAM dataset from pinned calibrated episodes."""
 
 import argparse
+from collections import Counter
 import csv
 import json
 import os
@@ -20,6 +21,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from kinematics import FIELDS, ROOT, pack
+
+sys.path.append(str(ROOT.parent))
+from conversion_progress import Progress
 
 WINDOW = "meta/unified_train_index.jsonl"
 BLOCK = 32
@@ -218,7 +222,7 @@ def convert(job, src, dest, info, cameras, tasks):
     return meta, [{**ep, **refs, "source_fps": info["fps"]}, window, report, mapping]
 
 
-def export(src, out, records, cameras, workers):
+def export(src, out, records, cameras, workers, remaining, counts):
     info = json.loads((src / "meta/info.json").read_text())
     require(
         info["codebase_version"] == "v3.0" and info["robot_type"] == "bi_yam_follower",
@@ -270,7 +274,8 @@ def export(src, out, records, cameras, workers):
                     short.append(row["episode_index"])
                 for f, obj in zip(files, data):
                     print(json.dumps(obj, ensure_ascii=False, allow_nan=False), file=f)
-            print(f"{len(metadata)}/{len(records)}", flush=True)
+                remaining[row["task"]] -= 1
+                counts.add(episodes=1, frames=row["length"], tasks=int(remaining[row["task"]] == 0))
     pq.write_table(pa.Table.from_pylist(metadata), meta / "episodes/chunk-000/file-000.parquet")
     frames = metadata[-1]["dataset_to_index"]
     keys = IDS + ["index", *FIELDS, *sorted(CAMS)]
@@ -353,29 +358,33 @@ def main():
         stats = wam / "scripts/causal_cosmos3/stats_scripts/compute_action_stats.py"
     require(stats.is_file(), "Set --stats-script or CAUSAL_WAM_ROOT")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".yam-") as tmp:
-        stage = Path(tmp) / "output"
-        train = export(src, stage, records, cameras, workers)
-        require(train, "No eligible training episodes")
-        stage.rename(out)
-    # Statistics depend on the final absolute dataset path.
-    manifest = out / "train.json"
-    write(manifest, [{"lerobot_path": str(out / "yam"), "episodes": train}])
-    subprocess.run(
-        [
-            sys.executable,
-            str(stats.resolve()),
-            str(manifest),
-            "--workers",
-            str(workers),
-            "--block",
-            str(BLOCK),
-            "--episode-window-index",
-            WINDOW,
-        ],
-        check=True,
-    )
-    require((out / "yam/meta/causal_action_stats.json").is_file(), "Missing statistics")
+    remaining = Counter(r["task"] for r in records.values())
+    frames = sum(int(r["length"]) for r in records.values())
+    with Progress("YAM", workers, len(remaining), len(records), frames) as progress:
+        with tempfile.TemporaryDirectory(dir=out.parent, prefix=".yam-") as tmp:
+            stage = Path(tmp) / "output"
+            train = export(src, stage, records, cameras, workers, remaining, progress.counts)
+            require(train, "No eligible training episodes")
+            stage.rename(out)
+        # Statistics depend on the final absolute dataset path.
+        manifest = out / "train.json"
+        write(manifest, [{"lerobot_path": str(out / "yam"), "episodes": train}])
+        progress.report("statistics")
+        subprocess.run(
+            [
+                sys.executable,
+                str(stats.resolve()),
+                str(manifest),
+                "--workers",
+                str(workers),
+                "--block",
+                str(BLOCK),
+                "--episode-window-index",
+                WINDOW,
+            ],
+            check=True,
+        )
+        require((out / "yam/meta/causal_action_stats.json").is_file(), "Missing statistics")
     print((out / "summary.json").read_text())
 
 
