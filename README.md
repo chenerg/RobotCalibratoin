@@ -24,14 +24,23 @@ python3 download_projections.py --robot agibot  # AgiBot 任务抽样
 
 以下脚本将 `standard_v3` 数据转换为统一的 55 维 LeRobot 训练数据。点击数据集名称查看环境配置、输入路径和验收方法。集数按仓库当前转换清单统计，最终用于训练的集数以输出的 `train.json` 为准。
 
-| 数据集 | 处理目录 | 全量转换入口 | Episode 数 | 建议 workers |
-| --- | --- | --- | ---: | ---: |
-| [AgiBot](agibot/LEROBOT.md) | `agibot` | [`tools/convert_task.py`](agibot/tools/convert_task.py) `--all` | 65,843 | 2 |
-| [YAM](yam/README.md) | `yam` | [`tools/convert.py`](yam/tools/convert.py) | 31,153 | 4 |
-| [LingBot G1 120s](lingbot-gm-100-agibotg1-120s/README.md) | `lingbot-gm-100-agibotg1-120s` | [`tools/convert.py`](lingbot-gm-100-agibotg1-120s/tools/convert.py) | 6,331 | 2 |
-| [OmniPicker](lingbot-gm-100-agibotg1-omnipicker/README.md) | `lingbot-gm-100-agibotg1-omnipicker` | [`tools/convert.py`](lingbot-gm-100-agibotg1-omnipicker/tools/convert.py) | 8,191 | 2 |
-| [Galaxea R1 Pro](lingbot-gm-100-galaxear1pro/README.md) | `lingbot-gm-100-galaxear1pro` | [`tools/convert.py`](lingbot-gm-100-galaxear1pro/tools/convert.py) | 16,162 | 6 |
-| **合计** | | | **127,680** | |
+| 数据集 | 处理目录 | 全量转换入口 | Episode 数 | 并行方式 | 默认 workers | 建议 workers |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| [AgiBot](agibot/LEROBOT.md) | `agibot` | [`tools/convert_task.py`](agibot/tools/convert_task.py) `--all` | 65,843 | 多进程，按任务 | 2 | 2 |
+| [YAM](yam/README.md) | `yam` | [`tools/convert.py`](yam/tools/convert.py) | 31,153 | 多进程，按 Episode | 2 | 4 |
+| [LingBot G1 120s](lingbot-gm-100-agibotg1-120s/README.md) | `lingbot-gm-100-agibotg1-120s` | [`tools/convert.py`](lingbot-gm-100-agibotg1-120s/tools/convert.py) | 6,331 | 多线程，按任务 | 2 | 2 |
+| [OmniPicker](lingbot-gm-100-agibotg1-omnipicker/README.md) | `lingbot-gm-100-agibotg1-omnipicker` | [`tools/convert.py`](lingbot-gm-100-agibotg1-omnipicker/tools/convert.py) | 8,191 | 多线程，按任务 | 2 | 2 |
+| [Galaxea R1 Pro](lingbot-gm-100-galaxear1pro/README.md) | `lingbot-gm-100-galaxear1pro` | [`tools/convert.py`](lingbot-gm-100-galaxear1pro/tools/convert.py) | 16,162 | 多线程，按任务 | 2 | 6 |
+| **合计** | | | **127,680** | | | |
+
+### 并行处理
+
+五个脚本默认都使用 2 个 worker。用 `--workers N` 设置转换阶段的并发上限，`--workers 1` 可串行处理。表中的建议值与下方启动命令一致，实际吞吐量取决于 CPU、内存和存储带宽。
+
+- **AgiBot 和三个 LingBot 数据集**按任务分配工作。每个 worker 依次转换一个任务内的 Episode，完成后领取下一个任务。只选一个任务时，即使设置 `--workers 4`，也只有一个 worker 负责转换。
+- **YAM** 按 Episode 分批分配工作。即使所有 Episode 都属于同一任务，也能由多个进程并行转换，主进程按原顺序汇总结果。
+
+统计阶段的并发方式因脚本而异。AgiBot 每个任务单独调用统计脚本，固定传入 `--workers 1`，不同任务可以同时计算统计量。YAM、G1 120s 和 OmniPicker 将转换时的 `--workers` 值传给外部统计脚本。Galaxea R1 Pro 的全局统计函数不接收该参数。
 
 ### 从仓库根目录启动
 
