@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+/tcp_projection/
+/tcp_projection_tasks/

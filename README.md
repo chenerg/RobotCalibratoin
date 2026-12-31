@@ -1,5 +1,25 @@
 # RobotCalibration
 
+## 下载 TCP 投影审核页
+
+在仓库根目录使用 Python 3.7+ 运行以下任一命令，无需安装第三方包。
+
+```bash
+python3 download_projections.py                 # 默认下载全部，也可加 --all
+python3 download_projections.py --robot yam     # YAM 分类和任务抽样
+python3 download_projections.py --robot agibot  # AgiBot 任务抽样
+```
+
+脚本从 [projection-v1.0](https://github.com/chenerg/RobotCalibratoin/releases/tag/projection-v1.0) 下载 ZIP，校验 SHA-256 后解压。也可手动下载附件并解压到仓库根目录。双击下面任一文件即可离线查看。
+
+| 审核内容 | 本地文件 |
+| --- | --- |
+| YAM 按标定类别 | `yam/tcp_projection/index.html` |
+| YAM 按任务 | `yam/tcp_projection_tasks/index.html` |
+| AgiBot 按任务 | `agibot/tcp_projection/index.html` |
+
+脚本跳过已存在的目录，不校验或覆盖本地内容。需要重新下载时，先将对应目录移走，再运行相同命令。
+
 ## RoboTwin 数据处理
 
 | 工具 | 输入 | 输出 |

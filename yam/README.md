@@ -56,7 +56,7 @@ PYTHONPATH="$CAUSAL_WAM_ROOT" python ../agibot/tools/check_lerobot.py /path/to/y
 
 ## 按任务抽查完整 Episode
 
-[按任务查看 TCP 投影](tcp_projection_tasks/index.html) · [抽样明细](tcp_projection_tasks/samples.csv)
+在仓库根目录运行 `python3 download_projections.py --robot yam` 下载两组审核页。打开 `yam/tcp_projection_tasks/index.html` 按任务查看，同目录的 `samples.csv` 包含抽样明细。
 
 抽样池来自 standard_v4/train.json。按 task_index 升序遍历全部任务，各任务内按 episode_index 升序排列，使用 Python random.Random(20261220) 依次等概率抽 1 集。保留原始任务编号，不合并近似名称。长度为 L 的完整片段取第 ⌊L × (2j+1)/10⌋ 帧，j 为 0 至 4。实际视频帧号加上该集头部视频的 frame_offset。标定仍按该集 camera_class 选择。
 
@@ -69,7 +69,9 @@ python tools/project_tcp.py /tmp/yam_task_samples --out tcp_projection_tasks_new
 
 ## 按标定类别抽查训练窗口
 
-[打开本地审核页](tcp_projection/index.html) · [抽样汇总](tcp_projection/summary.json) · [抽帧工具](tools/sample_tcp.py) · [投影工具](tools/project_tcp.py)
+按上节下载后，打开 `yam/tcp_projection/index.html` 按类别查看，同目录的 `summary.json` 包含抽样汇总。
+
+[抽帧工具](tools/sample_tcp.py) · [投影工具](tools/project_tcp.py)
 
 ### 抽样与输入
 
