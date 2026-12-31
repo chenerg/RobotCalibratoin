@@ -4,12 +4,37 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from joint_cache import trajectories
+from joint_cache import load, trajectories
+
+
+class RepositoryCacheTest(unittest.TestCase):
+    def test_all_strict_episodes_have_local_head_joints(self):
+        from convert_task import ROOT, options, plan
+
+        with patch("sys.argv", ["convert_task.py", "--all"]):
+            args = options()
+        self.assertIsNone(args.joint_source)
+        self.assertEqual(args.cache_dir, ROOT / "metadata/joints")
+        tasks = list(plan(args))
+        self.assertEqual({p.name for p in args.cache_dir.glob("*.npz")},
+                         {f"{job.task}.npz" for job in tasks})
+        for job in tasks:
+            with self.subTest(task=job.task):
+                records = {i: {"frames": row[1]} for i, row in job.expected.items()}
+                path = args.cache_dir / f"{job.task}.npz"
+                heads, audit = load(path, job.task, records)
+                self.assertEqual(audit.keys(), records.keys())
+                for i, q in heads.items():
+                    self.assertEqual(q.dtype, np.float32)
+                    self.assertEqual(q.shape, (records[i]["frames"], 2))
+                    self.assertEqual(len(audit[i]["fingerprint"]), 64)
+                    self.assertTrue(all(0 <= k < len(q)-1 for k in audit[i]["breaks"]))
 
 
 class JointCacheTest(unittest.TestCase):
@@ -17,7 +42,7 @@ class JointCacheTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        self.args = argparse.Namespace(task=357, cache_dir=root/"cache", joints=None, legacy_cache=None,
+        self.args = argparse.Namespace(task=357, cache_dir=root/"cache", joints=None,
                                        source=root/"standard", joint_source=str(root/"observations"))
         self.raw = root/"observations/task_357/data/chunk-000/episode_000023.parquet"
         self.raw.parent.mkdir(parents=True)
@@ -45,6 +70,28 @@ class JointCacheTest(unittest.TestCase):
         pq.write_table(pa.table(self.obs), self.raw)
         data, _, _ = self.fetch()
         self.assertEqual(data[23].shape, (4, 2))
+
+    @patch.dict("os.environ", {"PATH": ""})
+    def test_rclone_only_required_for_remote_cache_miss(self):
+        pq.write_table(pa.table(self.obs), self.raw)
+        local, _, _ = self.fetch()
+        self.args.joint_source = "obs:example"
+        cached, _, _ = self.fetch()
+        np.testing.assert_array_equal(local[23], cached[23])
+        self.cache.unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "rclone.*PATH.*obs:.*--joint-source.*--cache-dir"):
+            self.fetch()
+
+    @patch("joint_cache.observations", side_effect=AssertionError("unexpected fetch"))
+    def test_offline_cache_errors_do_not_fetch(self, fetch):
+        self.args.joint_source = None
+        with self.assertRaisesRegex(FileNotFoundError, "357.npz"):
+            self.fetch()
+        self.cache.parent.mkdir()
+        self.cache.write_bytes(b"invalid")
+        with self.assertRaisesRegex(ValueError, "357.npz"):
+            self.fetch()
+        fetch.assert_not_called()
 
     def test_cache_repair_then_offline(self):
         self.cache.parent.mkdir()

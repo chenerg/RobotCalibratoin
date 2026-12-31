@@ -197,9 +197,7 @@ def plan(args):
     for t in sorted(tasks, key=lambda t: -counts[t]):
         if args.dry_run:
             print(f"task_{t}: {len(tasks[t])} episodes, {counts[t]} frames")
-        yield argparse.Namespace(**vars(args), task=t, expected=tasks[t],
-                                 legacy_cache=None if args.joints or not args.legacy else
-                                 ROOT.parents[1]/f"work/camera_motion/q/{t}.npz")
+        yield argparse.Namespace(**vars(args), task=t, expected=tasks[t])
 
 
 def options():
@@ -211,13 +209,14 @@ def options():
     cli.add_argument("--dry-run", action="store_true", help="List counts only, no downloads or writes")
     cli.add_argument("--workers", type=int, help="Maximum simultaneous tasks")
     cli.add_argument("--expect", type=int, help="Extra assertion for one task")
-    cli.add_argument("--joint-source", help="Amap LeRobot directory or rclone remote")
+    cli.add_argument("--joint-source", help="Opt in to rebuilding missing caches from an Amap directory or rclone remote")
     cli.add_argument("--source", type=Path, help="Parent of task_* directories (canonical_55d takes precedence)")
     for key in ("out", "strict", "profiles", "joints", "cache-dir", "stats-script"):
         cli.add_argument("--"+key, type=Path)
     args = cli.parse_args()
     cfg = yaml.safe_load(args.config.read_text())
-    args.legacy = args.cache_dir is None and args.config == ROOT/"conversion.yaml"
+    if args.joint_source and args.cache_dir is None and args.config == ROOT/"conversion.yaml":
+        args.cache_dir = ROOT/"cache/joints"
     for k in ("source", "strict", "profiles", "cache_dir", "stats_script", "out", "joints"):
         path = getattr(args, k)
         if not path and cfg.get(k):
@@ -225,8 +224,10 @@ def options():
         if path:
             setattr(args, k, path.expanduser().resolve())
     base = Path.cwd() if args.joint_source else args.config.parent
-    args.joint_source = args.joint_source or cfg["joint_source"]
-    if ":" not in args.joint_source:
+    args.joint_source = args.joint_source or cfg.get("joint_source")
+    if args.joint_source and args.cache_dir == (ROOT/"metadata/joints").resolve():
+        cli.error("Use a separate --cache-dir when rebuilding head joints")
+    if args.joint_source and ":" not in args.joint_source:
         args.joint_source = str((base/args.joint_source).resolve())
     if args.joints:
         require(args.joints.suffix == ".npz", "--joints expects an NPZ file")

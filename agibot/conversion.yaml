@@ -2,7 +2,8 @@
 source: /mnt/sfs/public/datasets/agibot/standard_v3
 strict: metadata/strict.csv
 profiles: metadata/head.parquet
-cache_dir: cache/joints
-joint_source: obs:egodata/Agibot_Beta_Lerobot_Amap
+# Local, read-only head joint snapshots. Supply --joint-source only to rebuild separately.
+cache_dir: metadata/joints
+joint_source: null
 stats_script: null
 workers: 2

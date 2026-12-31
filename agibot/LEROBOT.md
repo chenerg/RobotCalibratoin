@@ -35,7 +35,7 @@ data/file_from_offset 始终为 0。dataset_from_index 和 dataset_to_index 是�
 
 当前布局为 `agibot-joint-tcp-gripper-55d-v2`。旧版 55 维中间文件缺少关节数据，需重新生成。批量转换请使用新的输出目录，转换器会重新计算训练统计。
 
-在 agibot 目录中运行 [convert_task.py](tools/convert_task.py)。在新机器上先配置 [conversion.yaml](conversion.yaml)。默认使用 [公共统计脚本](../common/compute_action_stats.py)。Python 环境需要 NumPy、SciPy、PyArrow 和 PyYAML。OBS 的读取依赖已配置 obs 远端的 rclone。已有完整关节缓存或使用本地关节数据时无需 rclone。
+在 agibot 目录中运行 [convert_task.py](tools/convert_task.py)。在新机器上先配置 [conversion.yaml](conversion.yaml)。默认使用 [公共统计脚本](../common/compute_action_stats.py)。Python 环境需要 NumPy、SciPy、PyArrow 和 PyYAML。默认使用随仓库提供的头部关节缓存，无需 rclone。请保留 standard_v3 数据挂载，转换仍需读取逐帧状态和视频。
 
 ```bash
 OUT=/mnt/sfs_turbo/chenzhi/tmp/lerobot_batch
@@ -47,11 +47,25 @@ python -Bu tools/convert_task.py --all --workers 2 --out "$OUT"
 
 - --all 以 metadata/strict.csv 的严格匹配集合为准。本版为 172 个任务、65,843 段、119,077,970 帧。--dry-run 只列清单和帧数，不连接 OBS、不检查挂载、不写文件。无匹配任务不补平均外参。--expect 仅作为单任务可选断言。实际转换逐段核对 head.parquet、来源编号、长度、标定路径、动作签名。
 - --source 默认为 /mnt/sfs/public/datasets/agibot/standard_v3。--profiles、--strict、--cache-dir 和 --joint-source 可覆盖配置。命令行相对路径从当前目录计算，配置中的相对路径从配置文件所在目录计算。统计脚本按 --stats-script、配置 stats_script、环境变量 AGIBOT_STATS_SCRIPT、仓库内公共脚本的顺序查找。
-- 新缓存位于 cache/joints/<task>.npz。默认也识别工作区 work/camera_motion/q 下已核验的同名旧缓存。旧缓存仅有编号、帧数、错误列表与关节值，无法像新缓存一样核对逐段输入指纹。--joints 可显式指定单任务缓存。自动缓存缺失或结构损坏会重新获取，显式给出的损坏文件会报错。
-- 自动获取从 obs:egodata/Agibot_Beta_Lerobot_Amap 的独立数值文件或任务压缩包读取，也可用 --joint-source 指向相同结构的本地目录。仅提取所需数值 Parquet，逐帧比对双臂和夹爪反馈后原子写入缓存。新缓存的 q 形状为 [帧数, 2]，只保存两个头部关节角。旧四列缓存仍可读取，仅取前两列。转换无需腰部状态或原法兰位姿，输出不含旧法兰核验字段。双臂或反馈错位会令任务失败。视频沿用 standard_v3 软链接。
 - --workers 限制同时处理的任务数，默认 2。每个进程独立缓存、转换和统计一个任务。统计按任务使用训练段拟合，验证段共用。内存紧张时设为 1。任务按总帧数从大到小调度，单任务内按来源编号升序。
 - 输出使用全新目录，或本脚本创建的同配置目录。可先跑小样本再追加任务或运行 --all。已有旧版数据集不自动覆盖。重跑跳过已完成任务，已完成数据但缺统计的任务可继续计算。单任务失败后其余任务继续，父进程汇总各完成任务的清单、映射及 summary.json。失败写入 failures.json，并返回非零状态。修改输入版本或需要重算已完成任务时使用新输出目录。
-- 运行 python tools/test_joint_cache.py 可离线检查缓存修复、复用、压缩包断点识别和反馈错配拒绝。
+
+### 头部关节缓存
+
+默认配置从 [metadata/joints](metadata/joints) 读取每个任务的 `<task>.npz`，路径相对于 `conversion.yaml`。这些文件覆盖 [strict.csv](metadata/strict.csv) 中的全部 172 个任务。数据来自 `obs:egodata/Agibot_Beta_Lerobot_Amap` 的 `observation.states.head.position`，不包含原始视频、完整帧表或访问凭证。
+
+每份文件的 `q` 为两列 float32 头部关节角，`keys` 按顺序记录 Episode 编号和帧数，`details` 保存双臂关节与夹爪反馈指纹、轨迹断点及复核原因。转换时按集核验来源、长度和指纹。缺失或损坏时请从仓库恢复对应文件，默认不会下载或改写缓存。
+
+在 `agibot` 目录可离线校验文件和清单，无需挂载 standard_v3。
+
+```bash
+sha256sum -c SHA256SUMS
+python tools/test_joint_cache.py
+```
+
+如需使用其他已核验的缓存，可指定 `--cache-dir /path/to/joints` 或给单任务指定 `--joints /path/to/357.npz`。旧四列缓存只使用前两列，部分旧缓存没有逐集指纹。
+
+仅在重建缓存时显式传入 `--joint-source`。可指定本地数值目录（含 `task_357/data/chunk-000/episode_*.parquet` 或 `task_357.tar.gz`），或使用已配置 rclone 的 OBS 路径。重建使用独立的 `cache/joints` 目录，也可通过 `--cache-dir` 选择其他可写目录。更换数据来源时使用新的输出目录。
 
 ## 配置和测试
 

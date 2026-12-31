@@ -25,7 +25,7 @@ T_H_C 取唯一匹配片段的 local_pose_best.json 中 head.p、head.q（wxyz�
 ## 所需文件与当前覆盖
 
 - ascend-29 的 `/mnt/sfs/public/datasets/agibot/standard_v3/task_*/` 是只读转换库。读 meta/info.json、episodes.jsonl、unified_train_index.jsonl 和索引指向的 Parquet。保留 task_id、任务内 episode_index、frame_index、timestamp、有效掩码、原训练 window 和视频偏移。20 段实测 state_unified 前 14 个量为左、右各 7 个臂关节（rad），14:21 和 21:28 为原始双法兰位姿（xyz 和 xyzw），可供独立核验，不能把 v3 序号直接当作智元 Episode ID。
-- 头部两关节必须逐帧配对。优先取同 Task 和智元 Episode 的官方 proprio_stats.h5 中 state/head/position。正式转换从高德数值记录或已核验缓存读取头部关节角，预览样例使用同段 BAAI 转换数据中的头部关节角。匹配完整 action_config、帧序和长度后，要求 14 个臂关节及左右夹爪反馈逐帧一致。样例的来源版本和偏移在 episodes.jsonl。缺头部状态时停止该段的计算，不假设零角度。
+- 头部两关节必须逐帧配对。优先取同 Task 和智元 Episode 的官方 proprio_stats.h5 中 state/head/position。正式转换默认从[仓库内的已核验缓存](metadata/joints)读取头部关节角，预览样例使用同段 BAAI 转换数据中的头部关节角。匹配完整 action_config、帧序和长度后，要求 14 个臂关节及左右夹爪反馈逐帧一致。样例的来源版本和偏移在 episodes.jsonl。缺头部状态时停止该段的计算，不假设零角度。
 - [严格匹配清单](metadata/strict.csv) 来自之前的标准库扫描与[智元 Beta task_info 固定版本](https://huggingface.co/datasets/agibot-world/AgiBotWorld-Beta/tree/2252b3fdc88dc67fa5d5e4b771e1b86f5e71c278/task_info)的本地匹配缓存。完整动作标注的签名是按键排序、UTF-8 紧凑 JSON 的 SHA-256。任务内只接受唯一非空命中。metadata/crosswalk.csv.gz 覆盖 135,638 段，包含本次排除的 142 条依赖顺序的匹配及 69,653 条无匹配记录。
 - assets/dreamtrue 是本地缓存的 [DreamTrue 标定包](https://modelscope.cn/datasets/huoxingdawang/DreamTrue/tree/master/calibration)。metadata/head.parquet 按 Task 和 v3 序号索引 65,843 个高德头部配置，含智元 ID、完整路径、动作签名、原始 K、畸变、头部挂载位姿、左右腕光心、numeric_ok 和 wrist_side_ok。全部通过基础数值检查，尚未全量验证几何配准。无平均标定或 YAML 默认相机回退。
 - assets/g1 保存本地缓存的[高德 G1 模型](https://modelscope.cn/datasets/huoxingdawang/DreamTrueAssets/tree/master/agibot/G1_120s)、闭环配置和网格。feedback_to_gap_mm.json 是回放使用的经验映射，只用于呈现夹爪开合。用 SHA256SUMS 核对资产。相机外参不参与修改 URDF。

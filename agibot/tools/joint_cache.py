@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -53,6 +54,13 @@ class RemoteArchive:
 def observations(source, task, wanted):
     source = str(source).rstrip("/")
     remote = ":" in source and not source.startswith("/")
+    if remote and not shutil.which("rclone"):
+        raise FileNotFoundError(
+            f"task_{task}: no usable head-joint cache and rclone is missing from PATH. "
+            f"Install rclone and configure the {source.split(':', 1)[0]}: remote, "
+            f"or use --joint-source /path/to/Agibot_Beta_Lerobot_Amap "
+            f"or --cache-dir containing {task}.npz. --source only sets the standard_v3 root."
+        )
     name = f"task_{task}"
     files = {f"{name}/data/chunk-{i//1000:03d}/episode_{i:06d}.parquet": i for i in wanted}
     with tempfile.TemporaryDirectory(prefix="agibot_numeric_") as tmp:
@@ -135,18 +143,19 @@ def load(path, task, records):
 def trajectories(args, records, indices):
     task = args.task
     path = args.joints or args.cache_dir / f"{task}.npz"
-    for candidate in [path, args.legacy_cache]:
-        if candidate is None or not candidate.exists():
-            continue
+    if path.exists():
         try:
-            result = load(candidate, task, records)
+            result = load(path, task, records)
         except (ValueError, KeyError, OSError, EOFError, BadZipFile) as exc:
-            if args.joints:
-                raise
-            print(f"task_{task}: ignoring invalid cache {candidate}: {exc}", flush=True)
-            continue
-        print(f"task_{task}: cache hit {candidate}", flush=True)
-        return result[0], result[1], candidate
+            if args.joints or not args.joint_source:
+                raise ValueError(f"Invalid head-joint cache {path}: {exc}") from exc
+            print(f"task_{task}: ignoring invalid cache {path}: {exc}", flush=True)
+        else:
+            print(f"task_{task}: cache hit {path}", flush=True)
+            return result[0], result[1], path
+    if args.joints or not args.joint_source:
+        raise FileNotFoundError(f"Missing head-joint cache {path}. Restore the repository files "
+                                "or provide --cache-dir containing verified .npz files.")
     print(f"task_{task}: fetching numeric observations ({len(records)} episodes)", flush=True)
     src = task_root(args.source, task)
     parts, details = {}, {}

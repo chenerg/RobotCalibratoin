@@ -47,7 +47,7 @@ python3 download_projections.py --robot agibot  # AgiBot 任务抽样
 
 **AgiBot 的 `--source` 指向包含各个 `task_*` 的父目录。** 转换器逐任务优先读取 `task_<id>/canonical_55d/`，没有该子目录时读取 `task_<id>/`。两种结构可混用，无需修改命令。
 
-G1 120s 和 OmniPicker 共用上游的 `AgiBotG1` 目录，各自通过 `metadata/episodes.csv` 选择任务。AgiBot 还需要头部关节数据，缺少缓存时默认从 `obs:egodata/Agibot_Beta_Lerobot_Amap` 读取，可用 `--joint-source` 指定本地副本。
+G1 120s 和 OmniPicker 共用上游的 `AgiBotG1` 目录，各自通过 `metadata/episodes.csv` 选择任务。AgiBot 默认从仓库的 [agibot/metadata/joints](agibot/metadata/joints) 读取头部关节角。复制工程时请保留该目录，正常转换无需访问 OBS 或安装 `rclone`。
 
 ### 并行处理
 
@@ -92,7 +92,7 @@ python -u lingbot-gm-100-galaxear1pro/tools/convert.py \
     --out "$DATA/lingbot-gm-100/galaxear1pro/standard_v4"
 ```
 
-在对应命令末尾加 `--dry-run` 可先预检。AgiBot 支持在同配置输出目录断点续跑，其余四个入口要求输出目录尚不存在。AgiBot 缺少关节缓存时，需配置好 OBS 的 `rclone` 远端，或通过 `--joint-source` 指定本地关节数据。
+在对应命令末尾加 `--dry-run` 可先预检。AgiBot 支持在同配置输出目录断点续跑，其余四个入口要求输出目录尚不存在。AgiBot 的关节缓存可在本地[单独校验](agibot/LEROBOT.md#头部关节缓存)。
 
 ### 合并任务统计
 
