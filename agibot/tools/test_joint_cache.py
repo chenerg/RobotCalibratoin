@@ -36,6 +36,16 @@ class JointCacheTest(unittest.TestCase):
     def fetch(self):
         return trajectories(self.args, self.records, self.index)
 
+    def test_canonical_preferred_over_outer_task(self):
+        task = self.args.source / "task_357"
+        canonical = task / "canonical_55d"
+        canonical.mkdir()
+        (task / "input.parquet").rename(canonical / "input.parquet")
+        (task / "input.parquet").write_bytes(b"wrong layout")
+        pq.write_table(pa.table(self.obs), self.raw)
+        data, _, _ = self.fetch()
+        self.assertEqual(data[23].shape, (4, 2))
+
     def test_cache_repair_then_offline(self):
         self.cache.parent.mkdir()
         self.cache.write_bytes(b"invalid")

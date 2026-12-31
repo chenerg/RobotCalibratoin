@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from export_lerobot import matrix, require
+from export_lerobot import matrix, require, task_root
 
 
 class RemoteArchive:
@@ -148,10 +148,11 @@ def trajectories(args, records, indices):
         print(f"task_{task}: cache hit {candidate}", flush=True)
         return result[0], result[1], candidate
     print(f"task_{task}: fetching numeric observations ({len(records)} episodes)", flush=True)
+    src = task_root(args.source, task)
     parts, details = {}, {}
     for i, obs in observations(args.joint_source, task, records):
         idx = indices[i]
-        with pq.ParquetFile(args.source / f"task_{task}" / idx["data_path"]) as pf:
+        with pq.ParquetFile(src / idx["data_path"]) as pf:
             b = pf.read_row_group(idx["row_group"], columns=["episode_index", "source.state_unified"])
         state = matrix(b.filter(pc.equal(b["episode_index"], i)), "source.state_unified")
         require(idx["source_episode_id"] == i and len(state) == records[i]["frames"],

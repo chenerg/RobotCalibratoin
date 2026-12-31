@@ -4,6 +4,10 @@
 
 ## 输入与输出
 
+`--source` 始终传入包含 `task_*` 的父目录。例如指定 `--source /data/agibot` 后，任务 357 优先读取 `/data/agibot/task_357/canonical_55d/`。如果该子目录不存在，则读取 `/data/agibot/task_357/`。同一批次可以混用这两种目录结构。
+
+元数据、帧表、关节核验和视频软链接使用同一 LeRobot 根目录，实际路径记录在输出 `meta/info.json` 的 `custom.source_task` 中。若 `canonical_55d/` 存在但内容不完整，脚本会报错。已转换任务的输入目录发生变化时，请换用新的 `--out` 目录。
+
 [导出器](tools/export_lerobot.py) 读取一个或多个已对齐且带精确标定信息的 55 维结果目录和只读 standard_v3 根目录。每个任务按原 episode_index 升序写入，保留原编号及空缺。episode_index 和 source_episode_index 一致，智元官方编号单独记录为 agibot_episode_id。原始 frame_index、timestamp、task_index 及 subtask_index 保持不变。重新生成的 index 从本任务的 0 开始连续计数。
 
 每个 chunk 最多存放 1,000 个 Episode 数据文件，文件序号从 0 起使用六位十进制数补零。例如一个任务只选中 Episode 2 和 8，它们依次写入 file-000000.parquet 和 file-000001.parquet。通过 episode_mapping.jsonl 查找对应关系。元数据分片及视频保留原来的三位编号格式。
@@ -23,7 +27,7 @@
         meta/subtasks.parquet
         meta/causal_action_stats.json
         episode-qc.jsonl
-        videos -> standard_v3/task_390/videos
+        videos -> <source_task>/videos
 
 data/file_from_offset 始终为 0。dataset_from_index 和 dataset_to_index 是本任务内全帧累计的左闭右开范围。视频按每个视角原有 chunk、file 和 frame_offset / fps 读取，窗口起点不再加到视频起始时刻。移动输出目录后需重建清单中的绝对路径及失效的视频链接。
 

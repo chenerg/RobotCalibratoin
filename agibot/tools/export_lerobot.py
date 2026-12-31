@@ -21,6 +21,13 @@ DATA = "data/chunk-{chunk_index:03d}/file-{file_index:06d}.parquet"
 WINDOW = "meta/unified_train_index.jsonl"
 
 
+def task_root(source, task):
+    """Prefer the canonical LeRobot root independently for each source task."""
+    root = source / f"task_{task}"
+    canonical = root / "canonical_55d"
+    return canonical if canonical.is_dir() else root
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -133,7 +140,7 @@ def video_columns(root, idx, info, n, offline, review=False):
 
 def export_task(src, out, task, records, cache):
     name = f"task_{task}"
-    root, dest = src / name, out / name
+    root, dest = task_root(src, task), out / name
     meta = dest / "meta"
     wanted = {r["episode_index"] for _, r in records}
     require(len(wanted)==len(records), f"Duplicate source episode in {name}")
@@ -274,7 +281,7 @@ def export(args):
 if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("sidecars",type=Path,nargs="+",help="55D outputs from preview.py")
-    cli.add_argument("--source",type=Path,required=True,help="Original standard_v3 root")
+    cli.add_argument("--source",type=Path,required=True,help="Parent of task_* directories (canonical_55d takes precedence)")
     cli.add_argument("--out",type=Path,required=True)
     cli.add_argument("--stats-script",type=Path,required=True,help="Branch compute_action_stats.py")
     cli.add_argument("--workers",type=int,default=1)

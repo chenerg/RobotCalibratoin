@@ -29,9 +29,11 @@ def video(path):
             f.mux(packet)
 
 
-def run(base, stats):
+def run(base, stats, nested=False):
     src, cache, out = base/"src",base/"tcp",base/"export"
     root = src/"task_7"
+    if nested:
+        root = root/"canonical_55d"
     (root/"meta").mkdir(parents=True)
     (root/"data").mkdir()
     cache.mkdir()
@@ -88,6 +90,8 @@ def run(base, stats):
     export(Namespace(out=out,source=src,sidecars=[cache],offline_cache=None,stats_script=stats,workers=1))
     dest=out/"task_7"
     assert (dest/"videos").is_symlink()
+    assert (dest/"videos").samefile(root/"videos")
+    assert json.loads((dest/"meta/info.json").read_text())["custom"]["source_task"] == str(root.resolve())
     metadata=pq.read_table(dest/"meta/episodes/chunk-000/file-000.parquet").to_pylist()
     assert [m["source_episode_index"] for m in metadata]==[2,8]
     assert [m["episode_index"] for m in metadata]==[2,8]
@@ -122,5 +126,6 @@ def run(base, stats):
 
 
 if __name__=="__main__":
-    with TemporaryDirectory() as tmp:
-        run(Path(tmp),Path(sys.argv[1]))
+    for nested in (False, True):
+        with TemporaryDirectory() as tmp:
+            run(Path(tmp), Path(sys.argv[1]), nested)

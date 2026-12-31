@@ -45,6 +45,8 @@ python3 download_projections.py --robot agibot  # AgiBot 任务抽样
 | OmniPicker | [robbyant/gm100/AgiBotG1](https://huggingface.co/datasets/robbyant/gm100/tree/main/AgiBotG1) | `/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3` |
 | Galaxea R1 Pro | [robbyant/gm100/GalaxeaR1Pro](https://huggingface.co/datasets/robbyant/gm100/tree/main/GalaxeaR1Pro) | `/mnt/sfs_turbo/public/datasets/lingbot-gm-100/standard_v3` |
 
+**AgiBot 的 `--source` 指向包含各个 `task_*` 的父目录。** 转换器逐任务优先读取 `task_<id>/canonical_55d/`，没有该子目录时读取 `task_<id>/`。两种结构可混用，无需修改命令。
+
 G1 120s 和 OmniPicker 共用上游的 `AgiBotG1` 目录，各自通过 `metadata/episodes.csv` 选择任务。AgiBot 还需要头部关节数据，缺少缓存时默认从 `obs:egodata/Agibot_Beta_Lerobot_Amap` 读取，可用 `--joint-source` 指定本地副本。
 
 ### 并行处理

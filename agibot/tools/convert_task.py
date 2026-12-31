@@ -18,7 +18,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import yaml
 
-from export_lerobot import WINDOW, check, export_task, indexed, jsonl, matrix, read, require, write
+from export_lerobot import WINDOW, check, export_task, indexed, jsonl, matrix, read, require, task_root, write
 from joint_cache import fingerprint, trajectories
 from g1 import ROOT, TCP, URDF, head_tcp
 from unified55 import INFO, pack
@@ -34,7 +34,7 @@ def init_worker(counts):
 
 def convert(args, stage):
     task = args.task
-    src = args.source / f"task_{task}"
+    src = task_root(args.source, task)
     profiles = pq.read_table(args.profiles, filters=[("task_id", "=", task)]).to_pylist()
     records = {r["episode_index"]: r for r in profiles}
     require(len(records) == len(profiles) > 0, "Missing or duplicate profiles")
@@ -106,6 +106,9 @@ def run_task(args):
     meta = dest/"meta"
     if dest.exists():
         require(not dest.is_symlink() and (meta/"tcp_conversion.json").is_file(), f"Unknown output {dest}")
+        source_task = task_root(args.source, task)
+        require(read(meta/"info.json")["custom"]["source_task"] == str(source_task),
+                f"Source layout changed for task_{task}. Use a new --out directory.")
         # A process interrupted after installation can resume just the statistics step.
         mapping = list(map(json.loads, (meta/"episode_mapping.jsonl").read_text().splitlines()))
         require({r["episode_index"]: r["agibot_episode_id"] for r in mapping} ==
@@ -209,7 +212,8 @@ def options():
     cli.add_argument("--workers", type=int, help="Maximum simultaneous tasks")
     cli.add_argument("--expect", type=int, help="Extra assertion for one task")
     cli.add_argument("--joint-source", help="Amap LeRobot directory or rclone remote")
-    for key in ("source", "out", "strict", "profiles", "joints", "cache-dir", "stats-script"):
+    cli.add_argument("--source", type=Path, help="Parent of task_* directories (canonical_55d takes precedence)")
+    for key in ("out", "strict", "profiles", "joints", "cache-dir", "stats-script"):
         cli.add_argument("--"+key, type=Path)
     args = cli.parse_args()
     cfg = yaml.safe_load(args.config.read_text())
